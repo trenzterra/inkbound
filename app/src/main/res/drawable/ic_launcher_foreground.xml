@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- notebook page -->
+    <path android:fillColor="#FFFFFF" android:strokeColor="#000000" android:strokeWidth="3"
+        android:pathData="M34,28 L70,28 L74,32 L74,80 L34,80 Z" />
+    <path android:strokeColor="#000000" android:strokeWidth="2" android:pathData="M40,42 L68,42 M40,52 L68,52 M40,62 L60,62" />
+    <!-- pen stroke -->
+    <path android:strokeColor="#1976D2" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M40,72 Q48,64 54,70 T68,68" />
+</vector>

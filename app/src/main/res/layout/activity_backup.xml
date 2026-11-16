@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/paper"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="12dp">
+
+        <TextView android:id="@+id/back" style="@style/ToolButton" android:text="‹ Library" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="12dp"
+            android:text="Backup &amp; export"
+            android:textColor="@color/ink"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <View android:layout_width="match_parent" android:layout_height="2dp" android:background="@color/rule" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:overScrollMode="never">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="20dp">
+
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/card_bg"
+                android:lineSpacingExtra="4dp"
+                android:padding="14dp"
+                android:textColor="@color/ink"
+                android:textIsSelectable="true"
+                android:textSize="15sp" />
+
+            <TextView style="@style/SectionHeader" android:text="Automatic backup" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/autoEnabled"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:text="Back up automatically"
+                android:textSize="17sp" />
+
+            <TextView android:id="@+id/interval" style="@style/ActionButton" />
+            <TextView android:id="@+id/chooseCloud" style="@style/ActionButton" android:text="Choose cloud backup file (OneDrive / Google Drive)…" />
+            <TextView android:id="@+id/stopCloud" style="@style/ActionButton" android:text="Stop backing up to the cloud" />
+            <TextView android:id="@+id/backupNow" style="@style/ActionButton" android:text="Back up now" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Each backup is saved on the device (the last 10 are kept) and, if you chose a cloud file, copied over it. In the file picker, open the ☰ menu and pick OneDrive or Google Drive — they appear there when their apps are installed and signed in. A backup also runs a couple of minutes after you close a notebook."
+                android:textColor="@color/muted"
+                android:textSize="14sp" />
+
+            <TextView style="@style/SectionHeader" android:text="Export" />
+            <TextView android:id="@+id/exportPdfZip" style="@style/ActionButton" android:text="Export all notebooks as PDFs (one ZIP file)…" />
+            <TextView android:id="@+id/exportPdfFolder" style="@style/ActionButton" android:text="Export all notebooks as PDFs into a folder…" />
+
+            <TextView style="@style/SectionHeader" android:text="Full backup (.onyxnotes)" />
+            <TextView android:id="@+id/backupToFile" style="@style/ActionButton" android:text="Save backup file…" />
+            <TextView android:id="@+id/shareBackup" style="@style/ActionButton" android:text="Send backup to an app (OneDrive, Drive, email)…" />
+            <TextView android:id="@+id/restore" style="@style/ActionButton" android:text="Restore from backup file…" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="A .onyxnotes file is a ZIP holding a standard SQLite database with every notebook, page and stroke (full pen data, not just images). Restoring adds missing notebooks and keeps the newer copy of any notebook that exists in both places."
+                android:textColor="@color/muted"
+                android:textSize="14sp" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

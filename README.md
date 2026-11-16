@@ -1,0 +1,84 @@
+# OnyxNotes
+
+A handwriting notes app for the **Onyx Boox Air 4C** (and other Boox devices), with the same
+low-latency pen as the built-in Notes app, plus colour pens, unlimited notebooks and pages, PDF
+export, and automatic backup to OneDrive or Google Drive.
+
+## Features
+
+| | |
+|---|---|
+| **No refresh lag** | Uses Onyx's pen SDK in *raw drawing* mode (`TouchHelper`). The e-ink controller draws ink straight from the digitizer as you write, skipping Android's render-and-refresh cycle. This is the same mechanism the built-in Notes app uses. On non-Boox devices it falls back to normal Android drawing. |
+| **Pens** | Ballpoint, Fountain (pressure-sensitive), Pencil, Brush (strongly pressure-sensitive), Highlighter (translucent). Each pen keeps its own colour and thickness. |
+| **Colours** | 15-colour palette tuned for Kaleido colour e-ink. Tap the colour dot, or tap an already-selected pen again. |
+| **Eraser** | Eraser tool, the stylus's eraser end, or the side button. Erases whole strokes. |
+| **Undo / redo** | Up to 200 steps per page. |
+| **Unlimited** | Any number of notebooks, each with any number of pages. Insert or delete pages anywhere. Backgrounds: blank, lined, grid, dotted. |
+| **Navigation** | ◀ ▶ buttons, tap the page number to jump, or swipe with a finger. Swiping or pressing ▶ past the last page adds a new one. |
+| **Never lose a stroke** | Each stroke is saved to the database as soon as the pen lifts. |
+| **PDF export** | Vector PDFs, one notebook at a time or all at once (as a ZIP or into a folder). |
+| **Native backup** | `.onyxnotes` file: a ZIP holding a standard SQLite database with every stroke (full pen data, not images). It can be restored, and merges safely into an existing library. |
+| **Cloud backup** | Automatic backup (every 6h to weekly) to a file in OneDrive or Google Drive, plus 10 rotating local copies. Also "Send backup to…" through the share sheet. |
+
+## Install on the Air 4C
+
+1. Get the APK: download **OnyxNotes-apk** from the latest run on this repo's
+   **Actions** tab, or build it yourself (see below).
+2. Copy it to the device (USB, BooxDrop, or a cloud drive) and open it with the file manager.
+   Allow installing from unknown sources when asked.
+3. Recommended Boox settings (long-press the app icon, then **App optimization**, or go to
+   *Settings → Apps*):
+   * Turn **off** "Freeze when in background" (Boox may call this "Allow background running"),
+     so automatic backups can run.
+   * Leave the refresh mode at the default. The pen layer doesn't depend on it.
+
+### Setting up OneDrive / Google Drive backup
+
+1. Install **OneDrive** and/or **Google Drive** from the Play Store and sign in. (On Boox, enable
+   Google Play under *Settings → Apps → Enable Google Play* if you haven't already.)
+2. In OnyxNotes: **Backup & export → Choose cloud backup file (OneDrive / Google Drive)…**
+3. In the system file picker, open the ☰ menu, pick **OneDrive** or **Drive**, choose a folder and
+   save. OnyxNotes remembers the file and overwrites it on every automatic backup. The cloud app
+   keeps the version history.
+
+No passwords or API keys are stored in OnyxNotes. Access goes through Android's storage framework.
+
+### Restoring
+
+**Backup & export → Restore from backup file…** and pick a `.onyxnotes` file (local or from the
+cloud). Notebooks missing from the device are added. If a notebook exists in both, the newer copy
+wins. Nothing else is deleted.
+
+## Build
+
+Requirements: JDK 17+, Android SDK (platform 35). The Onyx SDK comes from Onyx's Maven
+repository (`repo.boox.com`), which is already configured in `settings.gradle.kts`.
+
+```bash
+./gradlew :app:testDebugUnitTest   # storage / backup / restore tests
+./gradlew :app:assembleRelease     # app/build/outputs/apk/release/app-release.apk
+```
+
+The release build is signed with the debug key so it installs straight away. Before relying on
+the app long term, add your own signing key in `app/build.gradle.kts`. Android only installs
+updates signed with the same key as the installed copy, and uninstalling to switch keys would
+delete your notes, so back up first.
+
+## Code map
+
+```
+app/src/main/java/com/onyxnotes/
+  ink/OnyxInkInput.kt      Boox raw-drawing pen (TouchHelper) — the low-latency path
+  ink/InkInput.kt          input abstraction + generic fallback for non-Boox devices
+  ink/InkCanvasView.kt     writing surface: page bitmap, erasing, finger swipe
+  ink/StrokeRenderer.kt    pen styles + page backgrounds (shared by screen, thumbnails, PDF)
+  data/NotesDatabase.kt    SQLite schema & queries (notebooks → pages → strokes)
+  data/DbWriter.kt         app-lifetime serial write queue
+  export/PdfExporter.kt    vector PDF export
+  backup/BackupManager.kt  .onyxnotes backup / merge-restore
+  backup/AutoBackup.kt     scheduled local + cloud backups (WorkManager)
+  ui/                      library, editor, backup screens
+```
+
+Strokes are stored in a fixed 1404 × 1872 page space (the Air 4C's panel resolution), with points
+packed as little-endian `float` triples `(x, y, pressure 0..1)`.

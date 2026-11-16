@@ -1,0 +1,129 @@
+package com.onyxnotes.data
+
+import android.graphics.RectF
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * All ink is stored in a fixed, device-independent page coordinate space so notes look identical
+ * on any screen, in PDFs and after restore. 1404 x 1872 is the Air 4C's native panel resolution
+ * (3:4), so on the device one page unit is roughly one physical pixel.
+ */
+object PageGeometry {
+    const val WIDTH = 1404f
+    const val HEIGHT = 1872f
+}
+
+enum class PageTemplate(val id: Int, val label: String) {
+    BLANK(0, "Blank"),
+    LINED(1, "Lined"),
+    GRID(2, "Grid"),
+    DOTS(3, "Dotted");
+
+    companion object {
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: BLANK
+    }
+}
+
+enum class PenType(val id: Int, val label: String, val defaultWidth: Float) {
+    BALLPOINT(0, "Ballpoint", 3.5f),
+    FOUNTAIN(1, "Fountain", 5f),
+    PENCIL(2, "Pencil", 3f),
+    MARKER(3, "Highlighter", 28f),
+    BRUSH(4, "Brush", 9f);
+
+    companion object {
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: BALLPOINT
+    }
+}
+
+data class Notebook(
+    val id: Long,
+    val uuid: String,
+    val title: String,
+    val template: PageTemplate,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val pageCount: Int = 0,
+)
+
+data class Page(
+    val id: Long,
+    val uuid: String,
+    val notebookId: Long,
+    val position: Int,
+    val template: PageTemplate,
+)
+
+/**
+ * One pen stroke. [points] is packed as x0,y0,p0, x1,y1,p1, ... in page coordinates with
+ * pressure normalised to 0..1.
+ */
+class Stroke(
+    val id: Long,
+    val pageId: Long,
+    val pen: PenType,
+    val color: Int,
+    val width: Float,
+    val points: FloatArray,
+    val createdAt: Long = System.currentTimeMillis(),
+) {
+    val pointCount: Int get() = points.size / 3
+
+    val bounds: RectF by lazy {
+        val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+        var i = 0
+        while (i < points.size) {
+            val x = points[i]; val y = points[i + 1]
+            if (x < r.left) r.left = x
+            if (x > r.right) r.right = x
+            if (y < r.top) r.top = y
+            if (y > r.bottom) r.bottom = y
+            i += 3
+        }
+        val pad = width * 1.5f
+        r.inset(-pad, -pad)
+        r
+    }
+
+    fun copyTo(newPageId: Long, newId: Long = IdGen.next()) =
+        Stroke(newId, newPageId, pen, color, width, points, createdAt)
+}
+
+/** Packs stroke points into a compact little-endian blob (format byte + float triples). */
+object PointCodec {
+    private const val FORMAT_V1: Byte = 1
+
+    fun encode(points: FloatArray): ByteArray {
+        val buf = ByteBuffer.allocate(1 + points.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(FORMAT_V1)
+        for (f in points) buf.putFloat(f)
+        return buf.array()
+    }
+
+    fun decode(blob: ByteArray): FloatArray {
+        if (blob.isEmpty()) return FloatArray(0)
+        val buf = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
+        val format = buf.get()
+        require(format == FORMAT_V1) { "Unknown stroke format $format" }
+        val out = FloatArray((blob.size - 1) / 4)
+        for (i in out.indices) out[i] = buf.getFloat()
+        return out
+    }
+}
+
+/**
+ * Generates unique, monotonically increasing ids on the client so a stroke has its final id the
+ * instant it is drawn (undo/redo never has to wait for a database round-trip).
+ */
+object IdGen {
+    private val last = AtomicLong(0)
+    fun next(): Long {
+        while (true) {
+            val prev = last.get()
+            val candidate = maxOf(prev + 1, System.currentTimeMillis() * 1000)
+            if (last.compareAndSet(prev, candidate)) return candidate
+        }
+    }
+}

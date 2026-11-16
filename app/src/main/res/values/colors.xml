@@ -1,0 +1,6 @@
+<resources>
+    <color name="ink">#000000</color>
+    <color name="paper">#FFFFFF</color>
+    <color name="muted">#555555</color>
+    <color name="rule">#000000</color>
+</resources>

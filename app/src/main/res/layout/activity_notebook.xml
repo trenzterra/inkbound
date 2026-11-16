@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/paper"
+    android:orientation="vertical">
+
+    <!-- Row 1: navigation & page controls -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="8dp">
+
+        <TextView android:id="@+id/back" style="@style/ToolButton" android:text="‹ Library" android:contentDescription="Back to library" />
+
+        <TextView
+            android:id="@+id/title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingStart="8dp"
+            android:textColor="@color/ink"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            tools:text="Meeting notes" />
+
+        <TextView android:id="@+id/undo" style="@style/ToolButton" android:text="↶" android:textSize="22sp" android:contentDescription="Undo" />
+        <TextView android:id="@+id/redo" style="@style/ToolButton" android:text="↷" android:textSize="22sp" android:contentDescription="Redo" />
+        <TextView android:id="@+id/prev" style="@style/ToolButton" android:text="◀" android:contentDescription="Previous page" />
+        <TextView android:id="@+id/pageLabel" style="@style/ToolButton" android:minWidth="72dp" tools:text="3 / 12" android:contentDescription="Go to page" />
+        <TextView android:id="@+id/next" style="@style/ToolButton" android:text="▶" android:contentDescription="Next page" />
+        <TextView android:id="@+id/addPage" style="@style/ToolButton" android:text="+ Page" android:contentDescription="Add page" />
+        <TextView android:id="@+id/more" style="@style/ToolButton" android:layout_marginEnd="0dp" android:text="⋮" android:textSize="22sp" android:contentDescription="More" />
+    </LinearLayout>
+
+    <!-- Row 2: pens & tools -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="6dp">
+
+            <TextView android:id="@+id/penBallpoint" style="@style/ToolButton" android:text="Ballpoint" />
+            <TextView android:id="@+id/penFountain" style="@style/ToolButton" android:text="Fountain" />
+            <TextView android:id="@+id/penPencil" style="@style/ToolButton" android:text="Pencil" />
+            <TextView android:id="@+id/penBrush" style="@style/ToolButton" android:text="Brush" />
+            <TextView android:id="@+id/penMarker" style="@style/ToolButton" android:text="Highlighter" />
+            <TextView android:id="@+id/eraser" style="@style/ToolButton" android:text="Eraser" />
+
+            <View
+                android:id="@+id/color"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:clickable="true"
+                android:contentDescription="Pen colour"
+                android:focusable="true" />
+
+            <TextView android:id="@+id/width" style="@style/ToolButton" android:minWidth="56dp" tools:text="3.5" android:contentDescription="Pen thickness" />
+
+            <TextView
+                android:id="@+id/lowLatencyBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="Standard input (not a Boox device)"
+                android:textColor="@color/muted"
+                android:textSize="13sp"
+                android:visibility="gone" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <View android:layout_width="match_parent" android:layout_height="2dp" android:background="@color/rule" />
+
+    <com.onyxnotes.ink.InkCanvasView
+        android:id="@+id/canvas"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+</LinearLayout>

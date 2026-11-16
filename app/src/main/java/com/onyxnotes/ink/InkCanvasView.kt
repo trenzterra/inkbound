@@ -1,0 +1,376 @@
+package com.onyxnotes.ink
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.util.AttributeSet
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import com.onyxnotes.data.IdGen
+import com.onyxnotes.data.PageGeometry
+import com.onyxnotes.data.PageTemplate
+import com.onyxnotes.data.PenType
+import com.onyxnotes.data.Stroke
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * The writing surface. Holds an offscreen bitmap of the current page (background + all strokes)
+ * and copies it to the SurfaceView. Pen input comes from an [InkInput] engine.
+ */
+class InkCanvasView @JvmOverloads constructor(
+    context: Context, attrs: AttributeSet? = null,
+) : SurfaceView(context, attrs), SurfaceHolder.Callback, InkInputListener, LiveInkRenderer {
+
+    interface Listener {
+        fun onStrokeAdded(stroke: Stroke)
+        fun onStrokesErased(strokes: List<Stroke>)
+        /** Finger swipe: +1 next page, -1 previous page. */
+        fun onSwipe(direction: Int)
+    }
+
+    var listener: Listener? = null
+
+    private var input: InkInput? = null
+    private var pageId: Long = -1
+    private var template = PageTemplate.BLANK
+    private val strokes = ArrayList<Stroke>()
+
+    private var pen = PenType.BALLPOINT
+    private var color = Color.BLACK
+    private var widthPage = PenType.BALLPOINT.defaultWidth
+    private var eraserTool = false
+    private var paused = false
+
+    private var content: Bitmap? = null
+    private val pageToView = Matrix()
+    private val viewToPage = Matrix()
+    private var scale = 1f
+    private val pageRect = RectF()
+    private val surfaceReady get() = holder.surface?.isValid == true
+
+    private val livePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+    }
+    private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; color = Color.GRAY; strokeWidth = 2f
+    }
+    private val marginColor = Color.rgb(0xE6, 0xE6, 0xE6)
+
+    init {
+        holder.addCallback(this)
+        setZOrderOnTop(false)
+    }
+
+    val isLowLatency: Boolean get() = input?.isLowLatency == true
+
+    // ------------------------------------------------------------------ lifecycle
+
+    override fun surfaceCreated(h: SurfaceHolder) {
+        if (input == null) input = InkInput.create(this, this, this)
+    }
+
+    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
+        layoutPage(width, height)
+        rebuildContent()
+        input?.let {
+            it.setDrawingArea(Rect(pageRect.left.toInt(), pageRect.top.toInt(), pageRect.right.toInt(), pageRect.bottom.toInt()))
+            applyPenToInput()
+            it.setEraserTool(eraserTool)
+            it.setPaused(paused)
+        }
+        refreshSurface()
+    }
+
+    override fun surfaceDestroyed(h: SurfaceHolder) {
+        input?.release()
+        input = null
+    }
+
+    fun release() {
+        input?.release()
+        input = null
+        content?.recycle()
+        content = null
+    }
+
+    private fun layoutPage(w: Int, h: Int) {
+        val margin = 0f
+        scale = min((w - margin * 2) / PageGeometry.WIDTH, (h - margin * 2) / PageGeometry.HEIGHT)
+        val pw = PageGeometry.WIDTH * scale
+        val ph = PageGeometry.HEIGHT * scale
+        val left = ((w - pw) / 2f).toInt().toFloat()
+        val top = ((h - ph) / 2f).toInt().toFloat()
+        pageRect.set(left, top, left + pw, top + ph)
+        pageToView.reset()
+        pageToView.postScale(scale, scale)
+        pageToView.postTranslate(left, top)
+        pageToView.invert(viewToPage)
+        if (content?.width != w || content?.height != h) {
+            content?.recycle()
+            content = Bitmap.createBitmap(max(1, w), max(1, h), Bitmap.Config.ARGB_8888)
+        }
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    fun showPage(pageId: Long, template: PageTemplate, pageStrokes: List<Stroke>) {
+        this.pageId = pageId
+        this.template = template
+        strokes.clear()
+        strokes.addAll(pageStrokes)
+        rebuildContent()
+        refreshSurface()
+    }
+
+    fun setTemplate(template: PageTemplate) {
+        this.template = template
+        rebuildContent(); refreshSurface()
+    }
+
+    fun setPen(pen: PenType, color: Int, widthPage: Float) {
+        this.pen = pen; this.color = color; this.widthPage = widthPage
+        applyPenToInput()
+    }
+
+    fun setEraserTool(enabled: Boolean) {
+        eraserTool = enabled
+        input?.setEraserTool(enabled)
+    }
+
+    /** Pause pen capture while dialogs/menus cover the canvas. */
+    fun setInputPaused(paused: Boolean) {
+        this.paused = paused
+        input?.setPaused(paused)
+    }
+
+    /** Re-add strokes (undo of erase / redo of draw). */
+    fun addStrokes(list: List<Stroke>) {
+        strokes.addAll(list)
+        strokes.sortWith(compareBy<Stroke>({ it.createdAt }, { it.id }))
+        rebuildContent(); refreshSurface()
+    }
+
+    fun removeStrokes(ids: Set<Long>) {
+        strokes.removeAll { it.id in ids }
+        rebuildContent(); refreshSurface()
+    }
+
+    fun deepRefresh() {
+        rebuildContent()
+        refreshSurface()
+        input?.fullScreenRefresh()
+    }
+
+    fun currentStrokes(): List<Stroke> = strokes.toList()
+
+    private fun applyPenToInput() {
+        input?.setPen(pen, color, max(1f, widthPage * scale))
+    }
+
+    // ------------------------------------------------------------------ rendering
+
+    private fun rebuildContent() {
+        val bmp = content ?: return
+        val c = Canvas(bmp)
+        c.drawColor(marginColor)
+        c.save()
+        c.concat(pageToView)
+        c.clipRect(0f, 0f, PageGeometry.WIDTH, PageGeometry.HEIGHT)
+        PageRenderer.drawPage(c, template, strokes)
+        c.restore()
+    }
+
+    private fun drawStrokeToContent(s: Stroke) {
+        val bmp = content ?: return
+        val c = Canvas(bmp)
+        c.concat(pageToView)
+        c.clipRect(0f, 0f, PageGeometry.WIDTH, PageGeometry.HEIGHT)
+        StrokeRenderer.draw(c, s)
+    }
+
+    private fun blit(dirty: Rect?) {
+        val bmp = content ?: return
+        if (!surfaceReady) return
+        val canvas = try {
+            if (dirty != null) holder.lockCanvas(Rect(dirty)) else holder.lockCanvas()
+        } catch (e: Exception) { null } ?: return
+        try {
+            canvas.drawBitmap(bmp, 0f, 0f, null)
+        } finally {
+            holder.unlockCanvasAndPost(canvas)
+        }
+    }
+
+    /** Full repaint that is guaranteed to become visible (leaves raw-drawing mode briefly). */
+    private fun refreshSurface() {
+        val inp = input
+        if (inp == null) blit(null) else inp.redrawSurface { blit(null) }
+    }
+
+    private fun viewRectOf(s: Stroke): Rect {
+        val r = RectF(s.bounds)
+        pageToView.mapRect(r)
+        val out = Rect()
+        r.roundOut(out)
+        out.inset(-4, -4)
+        return out
+    }
+
+    // LiveInkRenderer — used by the generic (non-Boox) engine while the pen moves.
+    override fun drawLiveSegment(pen: PenType, color: Int, widthPx: Float, x0: Float, y0: Float, x1: Float, y1: Float, pressure: Float) {
+        if (!surfaceReady) return
+        val w = when (pen) {
+            PenType.FOUNTAIN -> widthPx * (0.35f + pressure)
+            PenType.BRUSH -> widthPx * (0.12f + 1.6f * pressure * pressure)
+            else -> widthPx
+        }
+        val dirty = Rect(
+            (min(x0, x1) - w - 2).toInt(), (min(y0, y1) - w - 2).toInt(),
+            (max(x0, x1) + w + 2).toInt(), (max(y0, y1) + w + 2).toInt()
+        )
+        val canvas = try { holder.lockCanvas(dirty) } catch (e: Exception) { null } ?: return
+        try {
+            content?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+            livePaint.color = color
+            livePaint.alpha = if (pen == PenType.MARKER) 0x66 else 0xFF
+            livePaint.strokeWidth = w
+            canvas.drawLine(x0, y0, x1, y1, livePaint)
+        } finally {
+            holder.unlockCanvasAndPost(canvas)
+        }
+        // Keep the segment in the bitmap so later dirty-rect blits don't erase it.
+        content?.let { Canvas(it).drawLine(x0, y0, x1, y1, livePaint) }
+    }
+
+    override fun drawEraserFeedback(x: Float, y: Float) {
+        if (!surfaceReady) return
+        val r = ERASER_RADIUS * scale
+        val dirty = Rect((x - r - 4).toInt(), (y - r - 4).toInt(), (x + r + 4).toInt(), (y + r + 4).toInt())
+        val canvas = try { holder.lockCanvas(dirty) } catch (e: Exception) { null } ?: return
+        try {
+            content?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+            canvas.drawCircle(x, y, r, eraserPaint)
+        } finally {
+            holder.unlockCanvasAndPost(canvas)
+        }
+    }
+
+    // ------------------------------------------------------------------ InkInputListener
+
+    override fun onPenStroke(points: FloatArray) {
+        if (pageId < 0 || points.size < 3) return
+        val pagePts = toPage(points)
+        val stroke = Stroke(IdGen.next(), pageId, pen, color, widthPage, pagePts)
+        strokes.add(stroke)
+        if (input?.isLowLatency == true) {
+            // Fast ink is already on screen; paint our copy into the bitmap and surface region.
+            drawStrokeToContent(stroke)
+            blit(viewRectOf(stroke))
+        } else {
+            // Generic path drew approximate live segments; re-render the stroke properly.
+            rebuildContent()
+            blit(viewRectOf(stroke))
+        }
+        listener?.onStrokeAdded(stroke)
+    }
+
+    override fun onEraserPath(points: FloatArray) {
+        if (pageId < 0 || points.isEmpty()) return
+        val pagePts = toPage(points)
+        val hit = strokes.filter { intersects(it, pagePts) }
+        if (hit.isEmpty()) {
+            if (input?.isLowLatency != true) blit(null) // clear eraser cursor
+            return
+        }
+        strokes.removeAll(hit.toSet())
+        rebuildContent()
+        refreshSurface()
+        listener?.onStrokesErased(hit)
+    }
+
+    private fun toPage(points: FloatArray): FloatArray {
+        val out = points.copyOf()
+        val xy = FloatArray(2)
+        var i = 0
+        while (i < out.size) {
+            xy[0] = out[i]; xy[1] = out[i + 1]
+            viewToPage.mapPoints(xy)
+            out[i] = xy[0].coerceIn(0f, PageGeometry.WIDTH)
+            out[i + 1] = xy[1].coerceIn(0f, PageGeometry.HEIGHT)
+            i += 3
+        }
+        return out
+    }
+
+    private fun intersects(s: Stroke, eraser: FloatArray): Boolean {
+        val radius = ERASER_RADIUS + s.width / 2f
+        val b = s.bounds
+        val pts = s.points
+        var i = 0
+        while (i < eraser.size) {
+            val ex = eraser[i]; val ey = eraser[i + 1]
+            if (ex >= b.left - radius && ex <= b.right + radius && ey >= b.top - radius && ey <= b.bottom + radius) {
+                if (s.pointCount == 1) {
+                    if (hypot(ex - pts[0], ey - pts[1]) <= radius) return true
+                } else {
+                    var j = 0
+                    while (j + 3 < pts.size) {
+                        if (distToSegment(ex, ey, pts[j], pts[j + 1], pts[j + 3], pts[j + 4]) <= radius) return true
+                        j += 3
+                    }
+                }
+            }
+            i += 3
+        }
+        return false
+    }
+
+    private fun distToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax; val dy = by - ay
+        val len2 = dx * dx + dy * dy
+        if (len2 == 0f) return hypot(px - ax, py - ay)
+        val t = (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0f, 1f)
+        return hypot(px - (ax + t * dx), py - (ay + t * dy))
+    }
+
+    // ------------------------------------------------------------------ touch
+
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            val start = e1 ?: return false
+            val dx = e2.x - start.x
+            val dy = e2.y - start.y
+            if (abs(dx) > width / 5f && abs(dx) > abs(dy) * 1.5f) {
+                listener?.onSwipe(if (dx < 0) 1 else -1)
+                return true
+            }
+            return false
+        }
+    })
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (input?.onTouchEvent(event) == true) return true
+        // Fingers (pen is handled by the raw-drawing engine on Boox): swipe to turn pages.
+        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) {
+            gestures.onTouchEvent(event)
+            return true
+        }
+        return super.onTouchEvent(event)
+    }
+
+    companion object {
+        /** Eraser radius in page units. */
+        const val ERASER_RADIUS = 14f
+    }
+}
