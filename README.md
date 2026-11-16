@@ -59,10 +59,23 @@ repository (`repo.boox.com`), which is already configured in `settings.gradle.kt
 ./gradlew :app:assembleRelease     # app/build/outputs/apk/release/app-release.apk
 ```
 
-The release build is signed with the debug key so it installs straight away. Before relying on
-the app long term, add your own signing key in `app/build.gradle.kts`. Android only installs
-updates signed with the same key as the installed copy, and uninstalling to switch keys would
-delete your notes, so back up first.
+### Signing
+
+Release builds are signed with your permanent key, which is never committed:
+
+* **Local builds:** create `keystore.properties` in the project root (it's gitignored):
+  ```properties
+  storeFile=/path/to/onyxnotes-release.jks
+  storePassword=…
+  keyAlias=onyxnotes
+  keyPassword=…
+  ```
+* **GitHub Actions:** add the repository secrets `ONYXNOTES_KEYSTORE_BASE64` (the .jks file,
+  base64-encoded), `ONYXNOTES_KEYSTORE_PASSWORD`, `ONYXNOTES_KEY_ALIAS` and `ONYXNOTES_KEY_PASSWORD`.
+
+Without a key, the build falls back to a throwaway debug key and prints a warning. CI then names
+the artifact `…-DEBUG-KEY-do-not-install`. Keep the key and its password backed up: Android only
+installs updates signed with the same key.
 
 ## Code map
 
