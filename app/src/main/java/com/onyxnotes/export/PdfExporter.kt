@@ -2,6 +2,7 @@ package com.onyxnotes.export
 
 import android.content.Context
 import android.graphics.pdf.PdfDocument
+import androidx.documentfile.provider.DocumentFile
 import com.onyxnotes.data.Notebook
 import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.data.PageGeometry
@@ -11,27 +12,35 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Exports notebooks as vector PDFs (strokes stay sharp at any zoom and text-searchable tools can
- * still OCR them). Page size is 595 x 794 pt: A4 width with the Air 4C's 3:4 aspect ratio.
+ * Exports notebooks as vector PDFs (strokes stay sharp at any zoom). Page size is 595 x 794 pt:
+ * A4 width with the Air 4C's 3:4 aspect ratio.
  */
 object PdfExporter {
     const val PDF_WIDTH = 595
     val PDF_HEIGHT = (PDF_WIDTH * PageGeometry.HEIGHT / PageGeometry.WIDTH).toInt()
 
-    fun writeNotebook(context: Context, notebook: Notebook, out: OutputStream, onPage: ((Int, Int) -> Unit)? = null) {
+    /**
+     * One PDF for [notebook]. With [includeSubNotebooks] its sub-notebooks follow its own pages,
+     * depth-first in list order, so a whole topic exports as a single document.
+     */
+    fun writeNotebook(
+        context: Context, notebook: Notebook, out: OutputStream, includeSubNotebooks: Boolean = true,
+    ) {
         val db = NotesDatabase.get(context)
-        val pages = db.listPages(notebook.id)
+        val notebooks = if (includeSubNotebooks) db.subtree(notebook) else listOf(notebook)
         val doc = PdfDocument()
         try {
             val s = PDF_WIDTH / PageGeometry.WIDTH
-            pages.forEachIndexed { i, page ->
-                val info = PdfDocument.PageInfo.Builder(PDF_WIDTH, PDF_HEIGHT, i + 1).create()
-                val pdfPage = doc.startPage(info)
-                val c = pdfPage.canvas
-                c.scale(s, s)
-                PageRenderer.drawPage(c, page.template, db.loadStrokes(page.id))
-                doc.finishPage(pdfPage)
-                onPage?.invoke(i + 1, pages.size)
+            var number = 1
+            for (nb in notebooks) {
+                for (page in db.listPages(nb.id)) {
+                    val info = PdfDocument.PageInfo.Builder(PDF_WIDTH, PDF_HEIGHT, number++).create()
+                    val pdfPage = doc.startPage(info)
+                    val c = pdfPage.canvas
+                    c.scale(s, s)
+                    PageRenderer.drawPage(c, page.template, db.loadStrokes(page.id))
+                    doc.finishPage(pdfPage)
+                }
             }
             doc.writeTo(out)
         } finally {
@@ -39,31 +48,63 @@ object PdfExporter {
         }
     }
 
-    /** All notebooks as PDFs inside one ZIP — a single file that uploads easily to any cloud. */
-    fun writeAllAsZip(context: Context, out: OutputStream, onNotebook: ((Int, Int) -> Unit)? = null) {
-        val notebooks = NotesDatabase.get(context).listNotebooks()
+    /**
+     * Every notebook in one ZIP, mirroring the tree: `Physics.pdf` holds Physics' own pages and
+     * its sub-notebooks go in a `Physics/` folder next to it.
+     */
+    fun writeAllAsZip(
+        context: Context,
+        out: OutputStream,
+        writeOne: (Notebook, OutputStream) -> Unit = { nb, o -> writeNotebook(context, nb, o, includeSubNotebooks = false) },
+    ) {
+        val db = NotesDatabase.get(context)
         val used = HashSet<String>()
         ZipOutputStream(out).use { zip ->
-            notebooks.forEachIndexed { i, nb ->
-                zip.putNextEntry(ZipEntry(uniqueName(fileNameFor(nb), used)))
-                writeNotebook(context, nb, NonClosing(zip))
+            fun walk(nb: Notebook, dir: String) {
+                val base = uniqueName(dir, safeName(nb.title), used)
+                zip.putNextEntry(ZipEntry("$dir$base.pdf"))
+                writeOne(nb, NonClosing(zip))
                 zip.closeEntry()
-                onNotebook?.invoke(i + 1, notebooks.size)
+                db.listChildren(nb.id).forEach { walk(it, "$dir$base/") }
+            }
+            db.listNotebooks().forEach { walk(it, "") }
+        }
+    }
+
+    /** Same layout as [writeAllAsZip], written into a folder the user picked. Returns the PDF count. */
+    fun writeAllToFolder(context: Context, root: DocumentFile): Int {
+        val db = NotesDatabase.get(context)
+        val used = HashSet<String>()
+        var count = 0
+        fun walk(nb: Notebook, dir: DocumentFile, path: String) {
+            val base = uniqueName(path, safeName(nb.title), used)
+            dir.findFile("$base.pdf")?.delete()
+            val f = dir.createFile("application/pdf", base) ?: error("Can't create $base.pdf")
+            context.contentResolver.openOutputStream(f.uri)!!.use {
+                writeNotebook(context, nb, it, includeSubNotebooks = false)
+            }
+            count++
+            val children = db.listChildren(nb.id)
+            if (children.isNotEmpty()) {
+                val sub = dir.findFile(base)?.takeIf { it.isDirectory } ?: dir.createDirectory(base)
+                    ?: error("Can't create folder $base")
+                children.forEach { walk(it, sub, "$path$base/") }
             }
         }
+        db.listNotebooks().forEach { walk(it, root, "") }
+        return count
     }
 
-    fun fileNameFor(nb: Notebook): String {
-        val clean = nb.title.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), "_").trim().ifEmpty { "Notebook" }
-        return "$clean.pdf"
-    }
+    fun fileNameFor(nb: Notebook) = "${safeName(nb.title)}.pdf"
 
-    fun uniqueName(name: String, used: MutableSet<String>): String {
+    fun safeName(title: String): String =
+        title.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), "_").trim().trimEnd('.').ifEmpty { "Notebook" }
+
+    /** A name unique within directory [dir] (case-insensitive), e.g. "Notes", "Notes (2)". */
+    fun uniqueName(dir: String, name: String, used: MutableSet<String>): String {
         var candidate = name
         var n = 2
-        while (!used.add(candidate.lowercase())) {
-            candidate = name.removeSuffix(".pdf") + " ($n).pdf"; n++
-        }
+        while (!used.add((dir + candidate).lowercase())) { candidate = "$name ($n)"; n++ }
         return candidate
     }
 

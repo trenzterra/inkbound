@@ -19,7 +19,8 @@ import java.util.zip.ZipOutputStream
  *  * `onyxnotes.db`  – a complete, consistent SQLite copy of every notebook, page and stroke
  *  * `manifest.json` – format version, app version, timestamp and counts
  *
- * Restoring merges by notebook UUID and never deletes anything that isn't in the backup.
+ * Restoring merges by notebook UUID, keeps the notebook / sub-notebook tree, and never deletes
+ * anything that isn't in the backup.
  */
 object BackupManager {
     const val FORMAT_VERSION = 1
@@ -140,34 +141,72 @@ object BackupManager {
         }
     }
 
+    private class BackupNotebook(
+        val id: Long, val uuid: String, val title: String, val template: Int,
+        val createdAt: Long, val updatedAt: Long, val parentId: Long?, val sortOrder: Int,
+    )
+
     private fun mergeFrom(context: Context, backup: SQLiteDatabase): RestoreResult {
+        // Backups made before sub-notebooks existed (format v1) have no parent/sort columns.
+        val cols = backup.rawQuery("PRAGMA table_info(notebooks)", null).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(1)) }
+        }
+        val hasTree = "parent_id" in cols
+        val all = backup.rawQuery(
+            "SELECT id, uuid, title, template, created_at, updated_at" +
+                (if (hasTree) ", parent_id, sort_order" else "") + " FROM notebooks", null
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) add(BackupNotebook(
+                    c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getLong(4), c.getLong(5),
+                    if (hasTree && !c.isNull(6)) c.getLong(6) else null,
+                    if (hasTree) c.getInt(7) else 0,
+                ))
+            }
+        }
+        // Parents before children, so every sub-notebook can be attached to its (local) parent.
+        val ids = all.map { it.id }.toSet()
+        val byParent = all.groupBy { it.parentId?.takeIf { p -> p in ids } }
+        val ordered = ArrayList<BackupNotebook>()
+        fun walk(parent: Long?) { byParent[parent].orEmpty().forEach { ordered += it; walk(it.id) } }
+        walk(null)
+
         val db = NotesDatabase.get(context).writableDatabase
+        val localIdFor = HashMap<Long, Long>() // backup notebook id → local notebook id
         var added = 0; var updated = 0; var skipped = 0
         db.beginTransaction()
         try {
-            backup.rawQuery("SELECT id, uuid, title, template, created_at, updated_at FROM notebooks", null).use { nc ->
-                while (nc.moveToNext()) {
-                    val bId = nc.getLong(0)
-                    val uuid = nc.getString(1)
-                    val bUpdated = nc.getLong(5)
-                    val local = db.rawQuery("SELECT id, updated_at FROM notebooks WHERE uuid=?", arrayOf(uuid)).use {
-                        if (it.moveToFirst()) it.getLong(0) to it.getLong(1) else null
-                    }
-                    if (local != null) {
-                        if (bUpdated <= local.second) { skipped++; continue }
-                        db.delete("notebooks", "id=?", arrayOf(local.first.toString()))
-                        updated++
-                    } else {
-                        added++
-                    }
+            for (b in ordered) {
+                val local = db.rawQuery("SELECT id, updated_at FROM notebooks WHERE uuid=?", arrayOf(b.uuid)).use {
+                    if (it.moveToFirst()) it.getLong(0) to it.getLong(1) else null
+                }
+                if (local != null) {
+                    localIdFor[b.id] = local.first
+                    if (b.updatedAt <= local.second) { skipped++; continue }
+                    // Backup copy is newer: replace this notebook's own pages in place. Keeping the
+                    // row (and its id) means local sub-notebooks under it are never touched.
+                    db.update("notebooks", ContentValues().apply {
+                        put("title", b.title)
+                        put("template", b.template)
+                        put("updated_at", b.updatedAt)
+                    }, "id=?", arrayOf(local.first.toString()))
+                    db.delete("pages", "notebook_id=?", arrayOf(local.first.toString()))
+                    copyPages(backup, db, b.id, local.first)
+                    updated++
+                } else {
+                    val parent = b.parentId?.let { localIdFor[it] }
                     val newNb = db.insertOrThrow("notebooks", null, ContentValues().apply {
-                        put("uuid", uuid)
-                        put("title", nc.getString(2))
-                        put("template", nc.getInt(3))
-                        put("created_at", nc.getLong(4))
-                        put("updated_at", bUpdated)
+                        put("uuid", b.uuid)
+                        put("title", b.title)
+                        put("template", b.template)
+                        put("created_at", b.createdAt)
+                        put("updated_at", b.updatedAt)
+                        if (parent != null) put("parent_id", parent) else putNull("parent_id")
+                        put("sort_order", b.sortOrder)
                     })
-                    copyPages(backup, db, bId, newNb)
+                    localIdFor[b.id] = newNb
+                    copyPages(backup, db, b.id, newNb)
+                    added++
                 }
             }
             db.setTransactionSuccessful()

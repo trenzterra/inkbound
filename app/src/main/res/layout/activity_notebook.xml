@@ -16,7 +16,8 @@
         android:paddingTop="6dp"
         android:paddingEnd="8dp">
 
-        <TextView android:id="@+id/back" style="@style/ToolButton" android:text="‹ Library" android:contentDescription="Back to library" />
+        <TextView android:id="@+id/back" style="@style/ToolButton" android:text="‹ Back" android:contentDescription="Back" />
+        <TextView android:id="@+id/subNotebooks" style="@style/ToolButton" android:text="☰ Sub-notebooks" android:contentDescription="Sub-notebooks" />
 
         <TextView
             android:id="@+id/title"

@@ -23,6 +23,8 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation"
             android:windowSoftInputMode="adjustNothing" />
 
+        <activity android:name=".ui.NotebookContentsActivity" />
+
         <activity android:name=".ui.BackupActivity" />
 
         <provider

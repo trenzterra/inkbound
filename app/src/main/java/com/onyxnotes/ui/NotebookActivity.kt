@@ -34,9 +34,11 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     companion object {
         private const val EXTRA_ID = "notebook_id"
+        private const val EXTRA_FROM_CONTENTS = "from_contents"
         private const val STATE_PAGE = "page_index"
-        fun intent(c: Context, notebookId: Long) =
+        fun intent(c: Context, notebookId: Long, fromContents: Boolean = false) =
             Intent(c, NotebookActivity::class.java).putExtra(EXTRA_ID, notebookId)
+                .putExtra(EXTRA_FROM_CONTENTS, fromContents)
     }
 
     private sealed class Action {
@@ -85,7 +87,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         val nb = db.getNotebook(id)
         if (nb == null) { finish(); return }
         notebook = nb
-        b.title.text = nb.title
+        showTitle()
         pageIndex = savedInstanceState?.getInt(STATE_PAGE)
             ?: getPreferences(MODE_PRIVATE).getInt("last_page_$id", 0)
 
@@ -102,6 +104,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     override fun onResume() {
         super.onResume()
+        if (::notebook.isInitialized) showTitle()
         b.canvas.setInputPaused(false)
     }
 
@@ -127,6 +130,11 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun wireToolbar() {
         b.back.setOnClickListener { finish() }
+        b.subNotebooks.setOnClickListener {
+            // Came from this notebook's list → just go back to it; otherwise open it.
+            if (intent.getBooleanExtra(EXTRA_FROM_CONTENTS, false)) finish()
+            else startActivity(NotebookContentsActivity.intent(this, notebook.id))
+        }
         b.title.setOnClickListener { renameDialog() }
         penButtons.forEach { (pen, view) ->
             view.setOnClickListener {
@@ -158,6 +166,32 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.width.text = formatWidth(pens.width(pen))
         b.canvas.setPen(pen, pens.color(pen), pens.width(pen))
         b.canvas.setEraserTool(eraser)
+    }
+
+    /** "Physics › Mechanics" so you always know which sub-notebook you're writing in. */
+    private fun showTitle() {
+        lifecycleScope.launch {
+            val path = DbWriter.read { db.ancestry(notebook.id) }
+            b.title.text = path.joinToString(" › ") { it.title }.ifEmpty { notebook.title }
+            val subs = DbWriter.read { db.getNotebook(notebook.id)?.childCount ?: 0 }
+            b.subNotebooks.text = if (subs > 0) "☰ Sub-notebooks ($subs)" else "☰ Sub-notebooks"
+        }
+    }
+
+    private fun newSubNotebookDialog() {
+        val input = android.widget.EditText(this).apply {
+            hint = "Sub-notebook name"
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        show(AlertDialog.Builder(this).setTitle("New sub-notebook in “${notebook.title}”").setView(input)
+            .setPositiveButton("Create & open") { _, _ ->
+                val t = input.text.toString().trim().ifEmpty { "Untitled" }
+                lifecycleScope.launch {
+                    val id = DbWriter.read { db.createNotebook(t, pages.getOrNull(pageIndex)?.template ?: notebook.template, notebook.id) }
+                    startActivity(intent(this@NotebookActivity, id))
+                }
+            }
+            .setNegativeButton("Cancel", null).create())
     }
 
     private fun formatWidth(w: Float) = if (w % 1f == 0f) "${w.toInt()}" else "$w"
@@ -360,8 +394,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         show(AlertDialog.Builder(this).setTitle("Rename notebook").setView(input)
             .setPositiveButton("Save") { _, _ ->
                 val t = input.text.toString().trim().ifEmpty { notebook.title }
-                notebook = notebook.copy(title = t); b.title.text = t
+                notebook = notebook.copy(title = t)
                 DbWriter.write { db.renameNotebook(notebook.id, t) }
+                showTitle()
             }
             .setNegativeButton("Cancel", null).create())
     }
@@ -380,8 +415,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             menu.add(0, 3, 0, "Clear this page")
             menu.add(0, 4, 0, "Page background…")
             menu.add(0, 5, 0, "Refresh screen (clear ghosting)")
-            menu.add(0, 6, 0, "Export notebook as PDF…")
+            menu.add(0, 6, 0, "Export as PDF (with sub-notebooks)…")
             menu.add(0, 7, 0, "Rename notebook…")
+            menu.add(0, 8, 0, "New sub-notebook…")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> addPage(pageIndex)
@@ -391,6 +427,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     5 -> b.canvas.deepRefresh()
                     6 -> exportPdf.launch(PdfExporter.fileNameFor(notebook))
                     7 -> renameDialog()
+                    8 -> newSubNotebookDialog()
                 }
                 true
             }

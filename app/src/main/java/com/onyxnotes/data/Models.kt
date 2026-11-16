@@ -46,6 +46,12 @@ data class Notebook(
     val createdAt: Long,
     val updatedAt: Long,
     val pageCount: Int = 0,
+    /** Null for top-level notebooks; otherwise the notebook this one is a sub-notebook of. */
+    val parentId: Long? = null,
+    /** Position among its siblings (sub-notebooks are listed in this order). */
+    val sortOrder: Int = 0,
+    /** Number of direct sub-notebooks. */
+    val childCount: Int = 0,
 )
 
 data class Page(

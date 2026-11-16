@@ -14,9 +14,10 @@ export, and automatic backup to OneDrive or Google Drive.
 | **Eraser** | Eraser tool, the stylus's eraser end, or the side button. Erases whole strokes. |
 | **Undo / redo** | Up to 200 steps per page. |
 | **Unlimited** | Any number of notebooks, each with any number of pages. Insert or delete pages anywhere. Backgrounds: blank, lined, grid, dotted. |
+| **Sub-notebooks** | Split any notebook into topics, shown as a numbered list. Each sub-notebook has its own pages and can contain sub-notebooks of its own. Reorder with *Move up/down*. In the editor, **☰ Sub-notebooks** opens the list and the title shows where you are (e.g. *Physics › Optics*). |
 | **Navigation** | ◀ ▶ buttons, tap the page number to jump, or swipe with a finger. Swiping or pressing ▶ past the last page adds a new one. |
 | **Never lose a stroke** | Each stroke is saved to the database as soon as the pen lifts. |
-| **PDF export** | Vector PDFs, one notebook at a time or all at once (as a ZIP or into a folder). |
+| **PDF export** | Vector PDFs. A notebook exports as one PDF that includes its sub-notebooks. "Export all" (as a ZIP or into a folder) mirrors the tree: `Physics.pdf` plus a `Physics/` folder of sub-notebook PDFs. |
 | **Native backup** | `.onyxnotes` file: a ZIP holding a standard SQLite database with every stroke (full pen data, not images). It can be restored, and merges safely into an existing library. |
 | **Cloud backup** | Automatic backup (every 6h to weekly) to a file in OneDrive or Google Drive, plus 10 rotating local copies. Also "Send backup to…" through the share sheet. |
 
@@ -90,7 +91,7 @@ app/src/main/java/com/onyxnotes/
   export/PdfExporter.kt    vector PDF export
   backup/BackupManager.kt  .onyxnotes backup / merge-restore
   backup/AutoBackup.kt     scheduled local + cloud backups (WorkManager)
-  ui/                      library, editor, backup screens
+  ui/                      library, sub-notebook list, editor, backup screens
 ```
 
 Strokes are stored in a fixed 1404 × 1872 page space (the Air 4C's panel resolution), with points

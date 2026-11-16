@@ -37,15 +37,8 @@ class BackupActivity : AppCompatActivity() {
         uri?.let { u ->
             work("Exporting PDFs…") {
                 val dir = DocumentFile.fromTreeUri(this, u) ?: error("Folder not accessible")
-                val used = HashSet<String>()
-                val notebooks = NotesDatabase.get(this).listNotebooks()
-                for (nb in notebooks) {
-                    val name = PdfExporter.uniqueName(PdfExporter.fileNameFor(nb), used)
-                    dir.findFile(name)?.delete()
-                    val f = dir.createFile("application/pdf", name.removeSuffix(".pdf")) ?: error("Can't create $name")
-                    contentResolver.openOutputStream(f.uri)!!.use { PdfExporter.writeNotebook(this, nb, it) }
-                }
-                "${notebooks.size} PDF(s) exported"
+                val count = PdfExporter.writeAllToFolder(this, dir)
+                "$count PDF(s) exported"
             }
         }
     }

@@ -148,7 +148,8 @@ class StorageAndBackupTest {
         val nb = db.listNotebooks().firstOrNull() ?: db.getNotebook(db.createNotebook("a/b:c?", PageTemplate.BLANK))!!
         val name = PdfExporter.fileNameFor(nb)
         assertTrue(!name.contains('/') && !name.contains(':') && name.endsWith(".pdf"))
-        assertEquals("x.pdf", PdfExporter.uniqueName("x.pdf", used))
-        assertEquals("x (2).pdf", PdfExporter.uniqueName("x.pdf", used))
+        assertEquals("x", PdfExporter.uniqueName("", "x", used))
+        assertEquals("X (2)", PdfExporter.uniqueName("", "X", used)) // case-insensitive clash
+        assertEquals("x", PdfExporter.uniqueName("Physics/", "x", used)) // different folder
     }
 }
