@@ -1,7 +1,25 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+/**
+ * Release signing key. Read from (first match wins):
+ *  1. keystore.properties in the project root (gitignored) — for local builds
+ *  2. ONYXNOTES_KEYSTORE_FILE / _PASSWORD, ONYXNOTES_KEY_ALIAS / _PASSWORD env vars — for CI
+ * The key itself must never be committed.
+ */
+val signingProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun signingValue(prop: String, env: String): String? =
+    signingProps.getProperty(prop) ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("storeFile", "ONYXNOTES_KEYSTORE_FILE")
+val hasReleaseKey = releaseStoreFile != null && file(releaseStoreFile).exists()
 
 android {
     namespace = "com.onyxnotes"
@@ -17,13 +35,30 @@ android {
         versionName = "1.0.0"
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = signingValue("storePassword", "ONYXNOTES_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "ONYXNOTES_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "ONYXNOTES_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so `assembleRelease` produces an installable APK out of the box.
-            // Replace with your own signingConfig for a long-term install.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKey) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn(
+                    "WARNING: no release key configured (keystore.properties / ONYXNOTES_KEYSTORE_FILE). " +
+                        "Signing the release APK with the DEBUG key — it will NOT install over a properly signed copy."
+                )
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
