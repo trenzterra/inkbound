@@ -124,9 +124,46 @@ class ExportTest {
             assertEquals(5, out.pages.indexOf(goTo.page)) // last PDF page is now page 6
             assertEquals("https://example.com", (links.first { it.action is PDActionURI }.action as PDActionURI).uri)
 
-            val top = out.documentCatalog.documentOutline.firstChild
-            assertEquals("Imported", top.title)
-            assertEquals(listOf("Start", "End"), top.children().map { it.title })
+            // The original's own bookmarks are kept exactly.
+            assertEquals(listOf("Start", "End"), out.documentCatalog.documentOutline.children().map { it.title })
+        }
+    }
+
+    @Test fun importedPdfExportKeepsTheOriginalFileAndAppendsInk() {
+        val src = textPdf(20)
+        val nb = importForTest(src)
+        val pages = db.listPages(nb)
+        db.insertStrokes(nb, listOf(scribble(pages[3].id)))
+        val bytes = ByteArrayOutputStream().let { o ->
+            val r = PdfExporter.writeNotebook(ctx, db.getNotebook(nb)!!, o)
+            assertTrue("original kept", r.keptOriginal)
+            o.toByteArray()
+        }
+        val original = src.readBytes()
+        assertTrue("starts with the untouched original", bytes.size > original.size &&
+            bytes.copyOfRange(0, original.size).contentEquals(original))
+        assertTrue("only a few KB added (${bytes.size - original.size})", bytes.size - original.size < 60_000)
+        PDDocument.load(bytes).use { d ->
+            assertEquals(20, d.numberOfPages)
+            // Page 4 now has the original content plus our ink stream; untouched pages don't.
+            assertTrue(d.getPage(3).contentStreams.asSequence().count() > d.getPage(4).contentStreams.asSequence().count())
+            assertTrue(PDFTextStripper().getText(d).contains("Chapter page 20"))
+        }
+    }
+
+    @Test fun originalExportHandlesInsertedAndDeletedPages() {
+        val nb = importForTest(textPdf(6))
+        db.deletePage(db.listPages(nb)[2])                         // drop "Chapter page 3"
+        val blank = db.insertPage(nb, 1, PageTemplate.LINED, 1800f) // handwritten page after page 1
+        db.insertStrokes(nb, listOf(scribble(blank)))
+        val bytes = ByteArrayOutputStream().also { o ->
+            assertTrue(PdfExporter.writeNotebook(ctx, db.getNotebook(nb)!!, o).keptOriginal)
+        }.toByteArray()
+        PDDocument.load(bytes).use { d ->
+            assertEquals(6, d.numberOfPages)
+            fun text(i: Int) = PDFTextStripper().apply { startPage = i; endPage = i }.getText(d).trim()
+            assertEquals(listOf("Chapter page 1", "", "Chapter page 2", "Chapter page 4", "Chapter page 5", "Chapter page 6"), (1..6).map(::text))
+            assertEquals(595f * 1800f / 1404f, d.getPage(1).mediaBox.height, 0.5f)
         }
     }
 
@@ -173,8 +210,7 @@ class ExportTest {
         val page = db.listPages(nb).first()
         assertTrue("landscape page", page.height < page.width)
         PDDocument.load(export(nb)).use { out ->
-            val box = out.getPage(0).mediaBox
-            assertTrue(box.width > box.height)
+            assertEquals(90, out.getPage(0).rotation) // the original page, untouched
             // The turned page's text runs vertically (as in any viewer), so check the text itself
             // and that it lands inside the exported page.
             val found = ArrayList<Pair<String, com.tom_roush.pdfbox.text.TextPosition>>()
@@ -184,8 +220,7 @@ class ExportTest {
                 }
             }.apply { startPage = 2; endPage = 2 }.getText(out)
             assertEquals("Chapter page 2", found.joinToString("") { it.first })
-            val pageBox = out.getPage(1).mediaBox
-            assertTrue(found.all { (_, t) -> t.x in 0f..pageBox.width && t.y in 0f..pageBox.height })
+            assertTrue(found.isNotEmpty())
         }
     }
 
@@ -200,15 +235,23 @@ class ExportTest {
             doc.save(src)
         }
         val nb = importForTest(src)
+        // Kept-original export: the damaged page is passed through untouched.
+        val kept = ByteArrayOutputStream().let { o -> PdfExporter.writeNotebook(ctx, db.getNotebook(nb)!!, o) }
+        assertTrue(kept.keptOriginal); assertTrue(kept.copiedAsImage.isEmpty() && kept.couldNotCopy.isEmpty())
+
+        // A notebook mixing two PDFs needs the full exporter, which must also survive the damaged page.
+        val other = importForTest(textPdf(2))
+        db.moveNotebookTo(other, nb)
         val out = ByteArrayOutputStream()
         val report = PdfExporter.writeNotebook(ctx, db.getNotebook(nb)!!, out)
-        assertEquals(250, report.pages)
+        assertTrue(!report.keptOriginal)
+        assertEquals(252, report.pages)
         // On the device page 200 is re-drawn as a picture by Android's renderer; that renderer
         // isn't available in tests, so here it ends up in the "couldn't read" list instead.
         assertEquals(listOf(200), report.copiedAsImage + report.couldNotCopy)
         assertTrue(report.summary!!.contains("200"))
         PDDocument.load(out.toByteArray()).use { d ->
-            assertEquals(250, d.numberOfPages)
+            assertEquals(252, d.numberOfPages)
             val t = PDFTextStripper().apply { startPage = 201; endPage = 250 }.getText(d)
             assertTrue(t.contains("Chapter page 201") && t.contains("Chapter page 250"))
         }

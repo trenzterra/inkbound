@@ -52,7 +52,11 @@ object PdfExporter {
     const val PDF_WIDTH = 595f
 
     /** What happened during an export. Page numbers are 1-based positions in the exported PDF. */
-    class Report(val pages: Int, val copiedAsImage: List<Int>, val couldNotCopy: List<Int>) {
+    class Report(
+        val pages: Int, val copiedAsImage: List<Int>, val couldNotCopy: List<Int>,
+        /** True when the original PDF was kept as-is and only the handwriting was added. */
+        val keptOriginal: Boolean = false,
+    ) {
         val summary: String? get() = buildList {
             if (copiedAsImage.isNotEmpty()) add("${copiedAsImage.size} damaged PDF page(s) were copied as pictures, so their text isn't selectable: ${list(copiedAsImage)}.")
             if (couldNotCopy.isNotEmpty()) add("${couldNotCopy.size} PDF page(s) couldn't be read at all and are blank apart from your writing: ${list(couldNotCopy)}.")
@@ -72,6 +76,25 @@ object PdfExporter {
         val notebooks = if (includeSubNotebooks) db.subtree(notebook) else listOf(notebook)
         val sections = notebooks.map { it to db.listPages(it.id) }
         val total = sections.sumOf { it.second.size }
+
+        // An imported PDF you wrote on: keep the original file and append only the changes.
+        val allPages = sections.flatMap { it.second }
+        OriginalPdfExport.documentFor(allPages)?.let { docId ->
+            val tmp = java.io.File(context.cacheDir, "export-${System.nanoTime()}.pdf")
+            try {
+                val ok = tmp.outputStream().use { OriginalPdfExport.write(context, docId, allPages, it, progress) }
+                if (ok) {
+                    tmp.inputStream().use { it.copyTo(out) }
+                    return Report(total, emptyList(), emptyList(), keptOriginal = true)
+                }
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) System.gc()
+                android.util.Log.w("OnyxNotes", "Keeping the original PDF didn't work; doing a full export", t)
+            } finally {
+                tmp.delete()
+            }
+        }
+
         var done = 0
         VectorPdfWriter(context).use { w ->
             for ((nb, pages) in sections) {
@@ -186,7 +209,6 @@ private class VectorPdfWriter(private val c: Context) : Closeable {
     private val out: PDDocument
     private val layers: LayerUtility
     private val sources = HashMap<Long, PDDocument?>()
-    private val alphaStates = HashMap<Int, PDExtendedGraphicsState>()
 
     private class Placed(val outPage: PDPage, val page: Page, val pdfLeft: Float, val pdfTop: Float, val pdfW: Float, val pdfH: Float, val scale: Float, val heightPt: Float)
     private val placed = ArrayList<Placed>()
@@ -280,108 +302,9 @@ private class VectorPdfWriter(private val c: Context) : Closeable {
         if (!f.exists()) null else runCatching { PDDocument.load(f, MemoryUsageSetting.setupTempFileOnly()) }.getOrNull()
     }
 
-    // ------------------------------------------------------------------ vector drawing
-
-    private fun color(cs: PDPageContentStream, argb: Int) =
-        cs.setStrokingColor(Color.red(argb) / 255f, Color.green(argb) / 255f, Color.blue(argb) / 255f)
-
-    private fun alpha(cs: PDPageContentStream, a: Int) {
-        cs.setGraphicsStateParameters(alphaStates.getOrPut(a) {
-            PDExtendedGraphicsState().apply { strokingAlphaConstant = a / 255f; nonStrokingAlphaConstant = a / 255f }
-        })
-    }
-
-    private fun drawTemplate(cs: PDPageContentStream, page: Page) {
-        val w = page.width; val h = page.height
-        val sp = PageRenderer.SPACING
-        val grey = Color.rgb(0xB8, 0xB8, 0xB8)
-        cs.setLineWidth(1.5f)
-        when (page.template) {
-            PageTemplate.BLANK -> return
-            PageTemplate.LINED -> {
-                color(cs, grey)
-                var y = sp * 2
-                while (y < h - sp / 2) { cs.moveTo(0f, y); cs.lineTo(w, y); y += sp }
-                cs.stroke()
-                color(cs, Color.rgb(0xE0, 0x9A, 0x9A))
-                cs.moveTo(sp * 1.8f, 0f); cs.lineTo(sp * 1.8f, h); cs.stroke()
-            }
-            PageTemplate.GRID -> {
-                color(cs, grey)
-                var y = sp; while (y < h) { cs.moveTo(0f, y); cs.lineTo(w, y); y += sp }
-                var x = sp; while (x < w) { cs.moveTo(x, 0f); cs.lineTo(x, h); x += sp }
-                cs.stroke()
-            }
-            PageTemplate.DOTS -> {
-                color(cs, Color.rgb(0x90, 0x90, 0x90))
-                cs.setLineCapStyle(1); cs.setLineWidth(5.2f)
-                var y = sp
-                while (y < h) { var x = sp; while (x < w) { cs.moveTo(x, y); cs.lineTo(x + 0.01f, y); x += sp }; y += sp }
-                cs.stroke()
-            }
-        }
-    }
-
-    private fun drawStroke(cs: PDPageContentStream, st: Stroke) {
-        val pts = st.points
-        val n = st.pointCount
-        if (n == 0) return
-        color(cs, st.color)
-        alpha(cs, when (st.pen) { PenType.MARKER -> 0x66; PenType.PENCIL -> 0xC8; else -> 0xFF })
-        cs.setLineJoinStyle(1)
-        cs.setLineCapStyle(if (st.pen == PenType.MARKER) 2 else 1)
-        when (st.pen) {
-            PenType.MARKER, PenType.BALLPOINT -> {
-                val w = if (st.pen == PenType.MARKER) st.width else {
-                    var avg = 0f; for (i in 0 until n) avg += pts[i * 3 + 2]
-                    st.width * StrokeRenderer.widthFactor(st.pen, avg / n)
-                }
-                cs.setLineWidth(w)
-                smoothPath(cs, pts, n)
-                cs.stroke()
-            }
-            else -> variableWidth(cs, st, pts, n)
-        }
-    }
-
-    /** Same smoothing as on screen: quadratic curves through midpoints (written as cubics). */
-    private fun smoothPath(cs: PDPageContentStream, pts: FloatArray, n: Int) {
-        var cx = pts[0]; var cy = pts[1]
-        cs.moveTo(cx, cy)
-        if (n == 1) { cs.lineTo(cx + 0.01f, cy); return }
-        for (i in 1 until n - 1) {
-            val qx = pts[i * 3]; val qy = pts[i * 3 + 1]
-            val ex = (qx + pts[(i + 1) * 3]) / 2f; val ey = (qy + pts[(i + 1) * 3 + 1]) / 2f
-            cs.curveTo(cx + 2f / 3f * (qx - cx), cy + 2f / 3f * (qy - cy), ex + 2f / 3f * (qx - ex), ey + 2f / 3f * (qy - ey), ex, ey)
-            cx = ex; cy = ey
-        }
-        cs.lineTo(pts[(n - 1) * 3], pts[(n - 1) * 3 + 1])
-    }
-
-    /** Pressure pens: consecutive segments of (nearly) equal width are merged into one path. */
-    private fun variableWidth(cs: PDPageContentStream, st: Stroke, pts: FloatArray, n: Int) {
-        if (n == 1) {
-            cs.setLineWidth(st.width * StrokeRenderer.widthFactor(st.pen, pts[2]))
-            cs.moveTo(pts[0], pts[1]); cs.lineTo(pts[0] + 0.01f, pts[1]); cs.stroke()
-            return
-        }
-        val step = 0.3f
-        var pp = pts[2]
-        var runWidth = -1f
-        for (i in 1 until n) {
-            val sp = pp * 0.6f + pts[i * 3 + 2] * 0.4f
-            val w = (Math.round(st.width * StrokeRenderer.widthFactor(st.pen, sp) / step) * step).coerceAtLeast(step)
-            if (w != runWidth) {
-                if (runWidth > 0) cs.stroke()
-                cs.setLineWidth(w)
-                cs.moveTo(pts[(i - 1) * 3], pts[(i - 1) * 3 + 1])
-                runWidth = w
-            }
-            cs.lineTo(pts[i * 3], pts[i * 3 + 1])
-            pp = sp
-        }
-        cs.stroke()
-    }
+    private val ink = PdfInkPainter()
+    private fun drawTemplate(cs: PDPageContentStream, page: Page) = ink.drawTemplate(cs, page)
+    private fun drawStroke(cs: PDPageContentStream, st: Stroke) = ink.drawStroke(cs, st)
 
     // ------------------------------------------------------------------ links & bookmarks
 
@@ -453,4 +376,112 @@ private class VectorPdfWriter(private val c: Context) : Closeable {
         runCatching { out.close() }
         sources.values.forEach { d -> runCatching { d?.close() } }
     }
+}
+
+/** Writes templates and handwriting as PDF vector paths (page units; the caller sets the transform). */
+internal class PdfInkPainter {
+    private val alphaStates = HashMap<Int, PDExtendedGraphicsState>()
+
+
+    private fun color(cs: PDPageContentStream, argb: Int) =
+        cs.setStrokingColor(Color.red(argb) / 255f, Color.green(argb) / 255f, Color.blue(argb) / 255f)
+
+    private fun alpha(cs: PDPageContentStream, a: Int) {
+        cs.setGraphicsStateParameters(alphaStates.getOrPut(a) {
+            PDExtendedGraphicsState().apply { strokingAlphaConstant = a / 255f; nonStrokingAlphaConstant = a / 255f }
+        })
+    }
+
+    fun drawTemplate(cs: PDPageContentStream, page: Page) {
+        val w = page.width; val h = page.height
+        val sp = PageRenderer.SPACING
+        val grey = Color.rgb(0xB8, 0xB8, 0xB8)
+        cs.setLineWidth(1.5f)
+        when (page.template) {
+            PageTemplate.BLANK -> return
+            PageTemplate.LINED -> {
+                color(cs, grey)
+                var y = sp * 2
+                while (y < h - sp / 2) { cs.moveTo(0f, y); cs.lineTo(w, y); y += sp }
+                cs.stroke()
+                color(cs, Color.rgb(0xE0, 0x9A, 0x9A))
+                cs.moveTo(sp * 1.8f, 0f); cs.lineTo(sp * 1.8f, h); cs.stroke()
+            }
+            PageTemplate.GRID -> {
+                color(cs, grey)
+                var y = sp; while (y < h) { cs.moveTo(0f, y); cs.lineTo(w, y); y += sp }
+                var x = sp; while (x < w) { cs.moveTo(x, 0f); cs.lineTo(x, h); x += sp }
+                cs.stroke()
+            }
+            PageTemplate.DOTS -> {
+                color(cs, Color.rgb(0x90, 0x90, 0x90))
+                cs.setLineCapStyle(1); cs.setLineWidth(5.2f)
+                var y = sp
+                while (y < h) { var x = sp; while (x < w) { cs.moveTo(x, y); cs.lineTo(x + 0.01f, y); x += sp }; y += sp }
+                cs.stroke()
+            }
+        }
+    }
+
+    fun drawStroke(cs: PDPageContentStream, st: Stroke) {
+        val pts = st.points
+        val n = st.pointCount
+        if (n == 0) return
+        color(cs, st.color)
+        alpha(cs, when (st.pen) { PenType.MARKER -> 0x66; PenType.PENCIL -> 0xC8; else -> 0xFF })
+        cs.setLineJoinStyle(1)
+        cs.setLineCapStyle(if (st.pen == PenType.MARKER) 2 else 1)
+        when (st.pen) {
+            PenType.MARKER, PenType.BALLPOINT -> {
+                val w = if (st.pen == PenType.MARKER) st.width else {
+                    var avg = 0f; for (i in 0 until n) avg += pts[i * 3 + 2]
+                    st.width * StrokeRenderer.widthFactor(st.pen, avg / n)
+                }
+                cs.setLineWidth(w)
+                smoothPath(cs, pts, n)
+                cs.stroke()
+            }
+            else -> variableWidth(cs, st, pts, n)
+        }
+    }
+
+    /** Same smoothing as on screen: quadratic curves through midpoints (written as cubics). */
+    private fun smoothPath(cs: PDPageContentStream, pts: FloatArray, n: Int) {
+        var cx = pts[0]; var cy = pts[1]
+        cs.moveTo(cx, cy)
+        if (n == 1) { cs.lineTo(cx + 0.01f, cy); return }
+        for (i in 1 until n - 1) {
+            val qx = pts[i * 3]; val qy = pts[i * 3 + 1]
+            val ex = (qx + pts[(i + 1) * 3]) / 2f; val ey = (qy + pts[(i + 1) * 3 + 1]) / 2f
+            cs.curveTo(cx + 2f / 3f * (qx - cx), cy + 2f / 3f * (qy - cy), ex + 2f / 3f * (qx - ex), ey + 2f / 3f * (qy - ey), ex, ey)
+            cx = ex; cy = ey
+        }
+        cs.lineTo(pts[(n - 1) * 3], pts[(n - 1) * 3 + 1])
+    }
+
+    /** Pressure pens: consecutive segments of (nearly) equal width are merged into one path. */
+    private fun variableWidth(cs: PDPageContentStream, st: Stroke, pts: FloatArray, n: Int) {
+        if (n == 1) {
+            cs.setLineWidth(st.width * StrokeRenderer.widthFactor(st.pen, pts[2]))
+            cs.moveTo(pts[0], pts[1]); cs.lineTo(pts[0] + 0.01f, pts[1]); cs.stroke()
+            return
+        }
+        val step = 0.3f
+        var pp = pts[2]
+        var runWidth = -1f
+        for (i in 1 until n) {
+            val sp = pp * 0.6f + pts[i * 3 + 2] * 0.4f
+            val w = (Math.round(st.width * StrokeRenderer.widthFactor(st.pen, sp) / step) * step).coerceAtLeast(step)
+            if (w != runWidth) {
+                if (runWidth > 0) cs.stroke()
+                cs.setLineWidth(w)
+                cs.moveTo(pts[(i - 1) * 3], pts[(i - 1) * 3 + 1])
+                runWidth = w
+            }
+            cs.lineTo(pts[i * 3], pts[i * 3 + 1])
+            pp = sp
+        }
+        cs.stroke()
+    }
+
 }
