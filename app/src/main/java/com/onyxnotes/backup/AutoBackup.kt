@@ -3,11 +3,10 @@ package com.onyxnotes.backup
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.work.Constraints
+import androidx.documentfile.provider.DocumentFile
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -19,17 +18,12 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Backup settings and scheduling.
- *
- * Cloud backup uses Android's Storage Access Framework: the user picks a file location once in
- * the system picker, where the OneDrive and Google Drive apps appear as storage providers (when
- * installed and signed in). The app keeps write permission to that file and overwrites it on each
- * automatic backup, and the cloud app syncs it — no passwords or API keys stored in OnyxNotes.
+ * Automatic backups: a dated backup file is written to a folder you choose (or, until you choose
+ * one, to the app's own storage), keeping the newest [KEEP]. Backups to Google Drive / OneDrive
+ * are done by hand from the backup screen, through those apps' own folder pickers.
  */
 object AutoBackup {
     private const val PREFS = "backup"
-    private const val KEY_CLOUD_URI = "cloud_uri"
-    private const val KEY_CLOUD_NAME = "cloud_name"
     private const val KEY_FOLDER_URI = "folder_uri"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_INTERVAL_H = "interval_hours"
@@ -37,49 +31,47 @@ object AutoBackup {
     private const val KEY_LAST_ERROR = "last_error"
     private const val KEY_LAST_DATA_STAMP = "last_data_stamp"
 
-    const val LOCAL_KEEP = 10
+    /** How many automatic backups are kept in the backup folder. */
+    const val KEEP = 10
     private const val PERIODIC_WORK = "auto-backup"
     private const val DEBOUNCED_WORK = "backup-after-edit"
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun isEnabled(c: Context) = prefs(c).getBoolean(KEY_ENABLED, true)
+    fun intervalHours(c: Context) = prefs(c).getInt(KEY_INTERVAL_H, 24)
+    fun lastSuccess(c: Context) = prefs(c).getLong(KEY_LAST_OK, 0L)
+    fun lastError(c: Context): String? = prefs(c).getString(KEY_LAST_ERROR, null)
 
     /** Also store every notebook as a readable PDF inside each backup (on by default, for safety). */
     fun includePdfs(c: Context) = prefs(c).getBoolean("include_pdfs", true)
     fun setIncludePdfs(c: Context, on: Boolean) = prefs(c).edit().putBoolean("include_pdfs", on).remove(KEY_LAST_DATA_STAMP).apply()
-    fun intervalHours(c: Context) = prefs(c).getInt(KEY_INTERVAL_H, 24)
-    fun cloudUri(c: Context): Uri? = prefs(c).getString(KEY_CLOUD_URI, null)?.let(Uri::parse)
-    fun cloudName(c: Context): String? = prefs(c).getString(KEY_CLOUD_NAME, null)
-    fun lastSuccess(c: Context) = prefs(c).getLong(KEY_LAST_OK, 0L)
-    fun lastError(c: Context): String? = prefs(c).getString(KEY_LAST_ERROR, null)
 
-    fun localBackupDir(c: Context): File =
+    /** The app's own backup folder, used until you choose one. */
+    fun appBackupDir(c: Context): File =
         File(c.getExternalFilesDir(null) ?: c.filesDir, "backups").apply { mkdirs() }
 
-    fun setCloudTarget(c: Context, uri: Uri, displayName: String?) {
-        try {
-            c.contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-        } catch (_: SecurityException) {
-            // Some providers don't offer persistable grants; the backup run will report it.
-        }
-        prefs(c).edit().putString(KEY_CLOUD_URI, uri.toString()).putString(KEY_CLOUD_NAME, displayName)
-            .remove(KEY_LAST_DATA_STAMP).apply()
-        schedule(c)
+    /** The folder you chose for backups, or null for the app's own folder. */
+    fun folderUri(c: Context): Uri? = prefs(c).getString(KEY_FOLDER_URI, null)?.let(Uri::parse)
+
+    /** A readable name for where backups go, e.g. "Documents/OnyxNotes". */
+    fun folderLabel(c: Context): String {
+        val uri = folderUri(c) ?: return "This app's storage (choose a folder to keep backups somewhere you can see)"
+        val id = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return uri.toString()
+        // e.g. "primary:Documents/OnyxNotes" → "Documents/OnyxNotes"
+        return id.substringAfter(':').ifEmpty { "Internal storage" }
     }
 
-    fun clearCloudTarget(c: Context) {
-        cloudUri(c)?.let {
-            runCatching {
-                c.contentResolver.releasePersistableUriPermission(
-                    it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            }
+    fun setFolder(c: Context, uri: Uri) {
+        folderUri(c)?.let { old -> if (old != uri) release(c, old) }
+        runCatching {
+            c.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         }
-        prefs(c).edit().remove(KEY_CLOUD_URI).remove(KEY_CLOUD_NAME).apply()
-        schedule(c)
+        prefs(c).edit().putString(KEY_FOLDER_URI, uri.toString()).remove(KEY_LAST_DATA_STAMP).apply()
+    }
+
+    private fun release(c: Context, uri: Uri) = runCatching {
+        c.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     }
 
     fun setEnabled(c: Context, enabled: Boolean, intervalHours: Int = intervalHours(c)) {
@@ -93,106 +85,72 @@ object AutoBackup {
         if (!isEnabled(c)) {
             wm.cancelUniqueWork(PERIODIC_WORK); wm.cancelUniqueWork(DEBOUNCED_WORK); return
         }
-        val req = PeriodicWorkRequestBuilder<BackupWorker>(intervalHours(c).toLong(), TimeUnit.HOURS)
-            .setConstraints(constraints(c))
-            .build()
+        val req = PeriodicWorkRequestBuilder<BackupWorker>(intervalHours(c).toLong(), TimeUnit.HOURS).build()
         wm.enqueueUniquePeriodicWork(PERIODIC_WORK, ExistingPeriodicWorkPolicy.UPDATE, req)
     }
 
     /** Called when the user leaves a notebook: back up a couple of minutes later (debounced). */
     fun backupSoon(c: Context) {
         if (!isEnabled(c)) return
-        val req = OneTimeWorkRequestBuilder<BackupWorker>()
-            .setInitialDelay(2, TimeUnit.MINUTES)
-            .setConstraints(constraints(c))
-            .build()
+        val req = OneTimeWorkRequestBuilder<BackupWorker>().setInitialDelay(2, TimeUnit.MINUTES).build()
         WorkManager.getInstance(c).enqueueUniqueWork(DEBOUNCED_WORK, ExistingWorkPolicy.REPLACE, req)
     }
 
-    private fun constraints(c: Context) = Constraints.Builder()
-        .setRequiredNetworkType(if (cloudUri(c) != null) NetworkType.CONNECTED else NetworkType.NOT_REQUIRED) // folder copies work offline
-        .build()
-
     /**
-     * Runs a backup now: a timestamped local copy (last [LOCAL_KEEP] kept) plus an overwrite of the
-     * cloud file if one is configured. Skips work if nothing changed since the last success.
+     * Writes a dated backup into the backup folder and removes the oldest beyond [KEEP]. Skips the
+     * work if nothing changed since the last success (unless [force]). If the chosen folder can't
+     * be written (e.g. the SD card was removed), the backup goes to the app's own storage instead
+     * and the problem is reported.
      */
     suspend fun runBackup(c: Context, force: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         val p = prefs(c)
         val stamp = dataStamp(c)
         if (!force && stamp == p.getLong(KEY_LAST_DATA_STAMP, -1L)) {
-            return@withContext Result.success("No changes since last backup")
+            return@withContext Result.success("No changes since the last backup")
         }
+        val name = BackupManager.suggestedFileName()
         try {
-            // 1) Local rotating copy (always works, even offline).
-            val dir = localBackupDir(c)
-            val local = File(dir, BackupManager.suggestedFileName())
-            local.outputStream().use { BackupManager.writeBackup(c, it, includePdfs(c)) }
-            dir.listFiles { f -> f.name.contains(BackupManager.MARKER) }
-                ?.sortedByDescending { it.lastModified() }
-                ?.drop(LOCAL_KEEP)
-                ?.forEach { it.delete() }
-
-            // 2) Cloud copy (OneDrive / Google Drive / any provider the user picked).
-            val cloud = cloudUri(c)
-            if (cloud != null) overwrite(c, cloud, local)
-
-            // 3) Copy in a folder you chose (e.g. one a sync app uploads to OneDrive).
             val folder = folderUri(c)
-            if (folder != null) {
-                val dirDoc = androidx.documentfile.provider.DocumentFile.fromTreeUri(c, folder)
-                    ?: throw IllegalStateException("The backup folder is no longer available")
-                val target = dirDoc.findFile(FOLDER_FILE_NAME) ?: dirDoc.createFile(BackupManager.MIME, FOLDER_FILE_NAME)
-                    ?: throw IllegalStateException("Can't create a file in the backup folder")
-                overwrite(c, target.uri, local)
+            val where = if (folder != null) {
+                try {
+                    writeToFolder(c, folder, name); folderLabel(c)
+                } catch (t: Throwable) {
+                    writeToAppDir(c, name)
+                    p.edit().putString(KEY_LAST_ERROR, "Couldn't write to the backup folder (${t.message}); saved in the app's storage instead").apply()
+                    p.edit().putLong(KEY_LAST_OK, System.currentTimeMillis()).putLong(KEY_LAST_DATA_STAMP, stamp).apply()
+                    return@withContext Result.success("Backed up to the app's storage (the backup folder wasn't available)")
+                }
+            } else {
+                writeToAppDir(c, name); "the app's storage"
             }
             p.edit().putLong(KEY_LAST_OK, System.currentTimeMillis()).remove(KEY_LAST_ERROR)
                 .putLong(KEY_LAST_DATA_STAMP, stamp).apply()
-            val where = listOfNotNull("locally", cloud?.let { cloudName(c) ?: "the cloud" }, folder?.let { "the backup folder" })
-            Result.success("Backed up " + where.joinToString(", ").replace(Regex(", ([^,]*)$"), " and $1"))
+            Result.success("Backed up to $where")
         } catch (t: Throwable) {
             p.edit().putString(KEY_LAST_ERROR, "${t.javaClass.simpleName}: ${t.message}").apply()
             Result.failure(t)
         }
     }
 
-    /** Single, always-current file kept in the backup folder (sync apps upload it; OneDrive keeps versions). */
-    const val FOLDER_FILE_NAME = "OnyxNotes-backup.onyxnotes.zip"
-
-    fun folderUri(c: Context): Uri? = prefs(c).getString(KEY_FOLDER_URI, null)?.let(Uri::parse)
-
-    fun setFolderTarget(c: Context, uri: Uri) {
-        runCatching {
-            c.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        }
-        prefs(c).edit().putString(KEY_FOLDER_URI, uri.toString()).remove(KEY_LAST_DATA_STAMP).apply()
-        schedule(c)
+    private fun writeToAppDir(c: Context, name: String) {
+        val dir = appBackupDir(c)
+        File(dir, name).outputStream().use { BackupManager.writeBackup(c, it, includePdfs(c)) }
+        dir.listFiles { f -> f.name.contains(BackupManager.MARKER) }
+            ?.sortedByDescending { it.lastModified() }?.drop(KEEP)?.forEach { it.delete() }
     }
 
-    fun clearFolderTarget(c: Context) {
-        folderUri(c)?.let { u -> runCatching { c.contentResolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } }
-        prefs(c).edit().remove(KEY_FOLDER_URI).apply()
-        schedule(c)
-    }
-
-    /**
-     * Replaces the content of [target] with [source]. Storage apps differ in which write modes they
-     * accept, so the truncating modes are tried in turn (never plain "w", which can leave old bytes
-     * at the end of a shorter file).
-     */
-    fun overwrite(c: Context, target: Uri, source: File) {
-        var last: Throwable? = null
-        for (mode in listOf("wt", "rwt")) {
-            try {
-                val out = c.contentResolver.openOutputStream(target, mode) ?: continue
-                out.use { o -> source.inputStream().use { it.copyTo(o) } }
-                return
-            } catch (t: Throwable) {
-                last = t
-            }
+    private fun writeToFolder(c: Context, folder: Uri, name: String) {
+        val dir = DocumentFile.fromTreeUri(c, folder) ?: throw IllegalStateException("folder not available")
+        if (!dir.canWrite()) throw IllegalStateException("no permission to write there")
+        val file = dir.createFile(BackupManager.MIME, name) ?: throw IllegalStateException("can't create a file there")
+        try {
+            c.contentResolver.openOutputStream(file.uri)!!.use { BackupManager.writeBackup(c, it, includePdfs(c)) }
+        } catch (t: Throwable) {
+            file.delete(); throw t
         }
-        throw IllegalStateException("The storage app didn't let OnyxNotes update “${target.lastPathSegment}”" +
-            (last?.message?.let { " ($it)" } ?: ""), last)
+        dir.listFiles().filter { it.isFile && it.name?.contains(BackupManager.MARKER) == true && it.name!!.startsWith("OnyxNotes-backup") }
+            .sortedByDescending { it.name } // names carry the date and time, so this is newest first
+            .drop(KEEP).forEach { it.delete() }
     }
 
     /** Cheap fingerprint of the library: changes whenever anything is edited. */

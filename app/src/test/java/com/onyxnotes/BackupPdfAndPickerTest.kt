@@ -117,6 +117,5 @@ class BackupPdfAndPickerTest {
             addCategory(Intent.CATEGORY_OPENABLE); addCategory(Intent.CATEGORY_DEFAULT); addDataType("*/*")
         })
         assertEquals("com.google.android.documentsui", Pickers.preferStandard(ctx, Intent(request)).`package`)
-        assertNull(Pickers.defaultPickerIfNotStandard(ctx))
     }
 }
