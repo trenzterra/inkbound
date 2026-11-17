@@ -48,8 +48,15 @@ computer). You then paste the ID(s) into OnyxNotes: **Backup & export → Set up
 Set up OneDrive…**. Sign-in uses a short code: OnyxNotes shows it, you open the web page it names
 on your phone or computer (or the Boox browser), sign in and type the code.
 
-OnyxNotes asks for the narrowest access each service offers: it can only see the files it creates
-itself, never the rest of your Drive or OneDrive. The newest 10 backups are kept in the cloud.
+**Choosing the folder:** once connected, tap **Choose folder…**. For OneDrive you browse your
+folders (or make a new one) and pick one; the default is "OnyxNotes Backups" at the top of your
+OneDrive. Google only lets this kind of sign-in see folders OnyxNotes created, so for Google Drive
+you name a new folder (default "OnyxNotes Backups") and can then move it anywhere in Drive:
+OnyxNotes follows it. The newest 10 backups are kept in the chosen folder.
+
+**Access:** Google Drive access is limited to files OnyxNotes creates (*drive.file*). OneDrive
+access is to your files (*Files.ReadWrite*), which is what allows choosing a folder; OnyxNotes only
+lists folders and only writes and removes its own backup files.
 
 **Google Drive**
 
@@ -81,7 +88,9 @@ Backups go to a folder called **OnyxNotes Backups** in your Drive (you can move 
 5. In OnyxNotes: **Set up OneDrive…**, paste the ID, **Save & connect**, and enter the code at the
    page shown (microsoft.com/devicelogin).
 
-Backups go to **Apps → OnyxNotes** in your OneDrive (the folder is named after the registration).
+Backups go to the folder you choose with **Choose folder…** (default "OnyxNotes Backups").
+If you connected OneDrive with an earlier version, the backup screen asks you to **connect
+again** once (OnyxNotes now asks for access to your files so you can choose the folder).
 
 **Good to know**
 

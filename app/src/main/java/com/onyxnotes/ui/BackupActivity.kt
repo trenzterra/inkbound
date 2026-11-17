@@ -16,6 +16,7 @@ import com.onyxnotes.backup.BackupManager
 import com.onyxnotes.cloud.CloudAccount
 import com.onyxnotes.cloud.CloudSetup
 import com.onyxnotes.cloud.GoogleDriveAccount
+import com.onyxnotes.cloud.OneDriveAccount
 import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.databinding.ActivityBackupBinding
 import com.onyxnotes.export.PdfExporter
@@ -140,6 +141,7 @@ class BackupActivity : AppCompatActivity() {
                 text = when {
                     !acc.isConfigured -> "Not set up yet. You'll need an ID from ${if (acc is GoogleDriveAccount) "Google" else "Microsoft"} (one time; see the steps)."
                     !acc.isConnected -> "Not connected."
+                    acc.needsReconnect -> "Connected with older, narrower access. Connect again to choose any OneDrive folder (fixes “Item not found” upload errors)."
                     else -> buildString {
                         append("Connected. Every automatic backup is uploaded to ${acc.folderDescription} (newest ${AutoBackup.KEEP} kept).")
                         append("\nLast upload: ${acc.lastUpload().takeIf { it > 0 }?.let { fmt.format(Date(it)) } ?: "not yet"}")
@@ -156,7 +158,9 @@ class BackupActivity : AppCompatActivity() {
             when {
                 !acc.isConfigured -> button("Set up ${acc.displayName}…") { setupDialog(acc) }
                 !acc.isConnected -> { button("Connect…") { connect(acc) }; button("Change IDs…") { setupDialog(acc) } }
+                acc.needsReconnect -> { button("Connect again…") { connect(acc) }; button("Disconnect") { acc.disconnect(); updateStatus() } }
                 else -> { button("Upload now") { work("Backing up…") { AutoBackup.runBackup(this, force = true, ::report).getOrThrow() } }
+                          button("Choose folder…") { chooseCloudFolder(acc) }
                           button("Disconnect") { acc.disconnect(); updateStatus() } }
             }
             box.addView(row)
@@ -250,6 +254,85 @@ class BackupActivity : AppCompatActivity() {
                 .setNegativeButton("Cancel") { _, _ -> job.cancel() }
                 .setCancelable(false).show()
         }
+    }
+
+    // ------------------------------------------------------------------ cloud folder choice
+
+    private fun chooseCloudFolder(acc: CloudAccount) {
+        when (acc) {
+            is OneDriveAccount -> browseOneDrive(acc, emptyList())
+            is GoogleDriveAccount -> nameGoogleFolder(acc)
+        }
+    }
+
+    /** Runs [call] off the main thread with a short "working" message; shows errors. */
+    private fun <T> cloudCall(label: String, call: () -> T, then: (T) -> Unit) {
+        val d = AlertDialog.Builder(this).setMessage(label).setCancelable(false).show()
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching(call) }
+            d.dismiss()
+            r.onSuccess(then).onFailure { e ->
+                AlertDialog.Builder(this@BackupActivity).setTitle("Something went wrong")
+                    .setMessage(e.message ?: e.javaClass.simpleName).setPositiveButton("OK", null).show()
+            }
+        }
+    }
+
+    /**
+     * OneDrive folder browser. [path] is the list of folders opened so far (empty = top of OneDrive).
+     */
+    private fun browseOneDrive(acc: OneDriveAccount, path: List<OneDriveAccount.Folder>) {
+        cloudCall("Opening OneDrive…", {
+            val here = path.lastOrNull()?.id ?: acc.rootId()
+            here to acc.listFolders(here)
+        }) { (hereId, folders) ->
+            val pathLabel = path.joinToString("/") { it.name }
+            val items = listOf("➕  New folder here…") + folders.map { "📁  ${it.name}" }
+            val dlg = AlertDialog.Builder(this)
+                .setTitle(if (path.isEmpty()) "OneDrive" else "OneDrive / $pathLabel")
+                .setItems(items.toTypedArray()) { _, w ->
+                    if (w == 0) newOneDriveFolder(acc, path, hereId)
+                    else browseOneDrive(acc, path + folders[w - 1])
+                }
+                .setNegativeButton("Cancel", null)
+            if (path.isNotEmpty()) {
+                dlg.setPositiveButton("Use this folder") { _, _ ->
+                    acc.setFolder(hereId, pathLabel); updateStatus()
+                    toast("Backups will go to “$pathLabel” in OneDrive")
+                }
+                dlg.setNeutralButton("Up") { _, _ -> browseOneDrive(acc, path.dropLast(1)) }
+            }
+            dlg.show()
+        }
+    }
+
+    private fun newOneDriveFolder(acc: OneDriveAccount, path: List<OneDriveAccount.Folder>, parentId: String) {
+        val input = android.widget.EditText(this).apply { setText(OneDriveAccount.DEFAULT_FOLDER); selectAll() }
+        AlertDialog.Builder(this).setTitle("New folder").setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { OneDriveAccount.DEFAULT_FOLDER }
+                cloudCall("Creating folder…", { acc.createFolder(parentId, name) }) { f -> browseOneDrive(acc, path + f) }
+            }
+            .setNegativeButton("Cancel") { _, _ -> browseOneDrive(acc, path) }.show()
+    }
+
+    private fun nameGoogleFolder(acc: GoogleDriveAccount) {
+        val input = android.widget.EditText(this).apply { setText(GoogleDriveAccount.FOLDER_NAME); selectAll() }
+        val col = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0)
+            addView(android.widget.TextView(this@BackupActivity).apply {
+                textSize = 14f; setTextColor(android.graphics.Color.DKGRAY)
+                text = "Google only lets OnyxNotes see folders it created itself, so it makes a new folder with this name at the top of your Drive.\n\n" +
+                    "To keep backups somewhere else, move the folder in Google Drive afterwards: OnyxNotes keeps uploading to it wherever it is."
+            })
+            addView(input)
+        }
+        AlertDialog.Builder(this).setTitle("Google Drive folder").setView(col)
+            .setPositiveButton("Create & use") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { GoogleDriveAccount.FOLDER_NAME }
+                cloudCall("Creating folder…", { acc.useNewFolder(name) }) { updateStatus(); toast("Backups will go to “$name” in Google Drive") }
+            }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()

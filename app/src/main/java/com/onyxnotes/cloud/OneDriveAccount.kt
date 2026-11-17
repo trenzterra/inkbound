@@ -2,39 +2,78 @@ package com.onyxnotes.cloud
 
 import android.content.Context
 import org.json.JSONObject
+import java.net.URLEncoder
 
 /**
- * OneDrive (personal Microsoft accounts) via Microsoft Graph. Backups go to OnyxNotes's own app
- * folder ("Apps/<your app registration's name>"), the only part of your OneDrive it can access
- * (permission Files.ReadWrite.AppFolder).
+ * OneDrive (personal Microsoft accounts) via Microsoft Graph. Backups go to a folder you choose
+ * (default: "OnyxNotes Backups" at the top of your OneDrive). The folder is remembered by its id,
+ * so renaming or moving it in OneDrive doesn't break anything.
  */
 class OneDriveAccount(context: Context) : CloudAccount(context) {
     override val id = "onedrive"
     override val displayName = "OneDrive"
     override val deviceCodeUrl get() = "$loginBase/consumers/oauth2/v2.0/devicecode"
     override val tokenUrl get() = "$loginBase/consumers/oauth2/v2.0/token"
-    override val scope = "Files.ReadWrite.AppFolder offline_access"
+    /** Files.ReadWrite lets you pick any folder (the app-folder-only permission caused 404s on some accounts). */
+    override val scope = "Files.ReadWrite offline_access"
     override val clientId get() = CloudSetup.oneDriveClientId(context)
 
-    /**
-     * The app folder's item id. Fetching the special folder first makes OneDrive create it if it
-     * doesn't exist yet; addressing it by id afterwards avoids quirks where the folder has a
-     * different name than expected (e.g. "Graph"), which break name-based paths with a 404.
-     */
-    fun appFolderId(): String {
-        val r = Http.request("GET", "$graphBase/me/drive/special/approot?\$select=id,name", auth())
-        if (!r.ok) throw Http.HttpError(r.code, r.body, "Opening the OnyxNotes folder in OneDrive")
-        return r.json().getString("id").also { prefs.edit().putString("folder_id", it).putString("folder_name", r.json().optString("name")).apply() }
+    override val folderDescription get() = "“${prefs.getString("folder_path", null) ?: DEFAULT_FOLDER}” in your OneDrive"
+
+    class Folder(val id: String, val name: String)
+
+    override fun onConnected() { runCatching { folderId() } }
+
+    /** The chosen backup folder's id; falls back to (and creates) "OnyxNotes Backups" at the top. */
+    fun folderId(): String {
+        prefs.getString("folder_id", null)?.let { id ->
+            val r = Http.request("GET", "$graphBase/me/drive/items/$id?\$select=id,name,deleted", auth())
+            if (r.ok && !r.json().has("deleted")) return id
+            if (r.code != 404) throw Http.HttpError(r.code, r.body, "Opening the backup folder in OneDrive")
+        }
+        // Default folder, found by path or created.
+        val path = URLEncoder.encode(DEFAULT_FOLDER, "UTF-8").replace("+", "%20")
+        val found = Http.request("GET", "$graphBase/me/drive/root:/$path?\$select=id,name", auth())
+        val id = if (found.ok) found.json().getString("id") else {
+            if (found.code != 404) throw Http.HttpError(found.code, found.body, "Opening the backup folder in OneDrive")
+            createFolder(rootId(), DEFAULT_FOLDER).id
+        }
+        setFolder(id, DEFAULT_FOLDER)
+        return id
     }
 
-    override val folderDescription get() =
-        prefs.getString("folder_name", null)?.let { "Apps/$it in your OneDrive" } ?: "the Apps folder in your OneDrive"
+    fun setFolder(id: String, path: String) = prefs.edit().putString("folder_id", id).putString("folder_path", path).apply()
 
-    override fun onConnected() { runCatching { appFolderId() } }
+    fun rootId(): String {
+        val r = Http.request("GET", "$graphBase/me/drive/root?\$select=id", auth())
+        if (!r.ok) throw Http.HttpError(r.code, r.body, "Opening your OneDrive")
+        return r.json().getString("id")
+    }
+
+    /** Sub-folders of [parentId], sorted by name. */
+    fun listFolders(parentId: String): List<Folder> {
+        val out = ArrayList<Folder>()
+        var url: String? = "$graphBase/me/drive/items/$parentId/children?\$top=200&\$select=id,name,folder"
+        while (url != null && out.size < 2000) {
+            val r = Http.request("GET", url, auth())
+            if (!r.ok) throw Http.HttpError(r.code, r.body, "Listing OneDrive folders")
+            val j = r.json()
+            val items = j.getJSONArray("value")
+            for (i in 0 until items.length()) items.getJSONObject(i).let { if (it.has("folder")) out += Folder(it.getString("id"), it.getString("name")) }
+            url = j.optString("@odata.nextLink").ifEmpty { null }
+        }
+        return out.sortedBy { it.name.lowercase() }
+    }
+
+    fun createFolder(parentId: String, name: String): Folder {
+        val r = Http.request("POST", "$graphBase/me/drive/items/$parentId/children", auth() + ("Content-Type" to "application/json"),
+            JSONObject().put("name", name).put("folder", JSONObject()).put("@microsoft.graph.conflictBehavior", "rename").toString().toByteArray())
+        if (!r.ok) throw Http.HttpError(r.code, r.body, "Creating a OneDrive folder")
+        return r.json().let { Folder(it.getString("id"), it.getString("name")) }
+    }
 
     override fun upload(file: java.io.File, name: String, progress: (Long, Long) -> Unit) {
-        val folder = appFolderId()
-        val item = "$graphBase/me/drive/items/$folder:/$name:"
+        val item = "$graphBase/me/drive/items/${folderId()}:/$name:"
         val total = file.length()
         if (total <= 4L * 1024 * 1024) {
             val r = retrying { Http.request("PUT", "$item/content", auth() + ("Content-Type" to "application/zip"), file.readBytes()) }
@@ -77,8 +116,7 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
     }
 
     override fun prune(keep: Int) {
-        val folder = prefs.getString("folder_id", null) ?: appFolderId()
-        val r = Http.request("GET", "$graphBase/me/drive/items/$folder/children?\$top=200&\$select=id,name", auth())
+        val r = Http.request("GET", "$graphBase/me/drive/items/${folderId()}/children?\$top=200&\$select=id,name", auth())
         if (!r.ok) throw Http.HttpError(r.code, r.body, "Listing OneDrive backups")
         val items = r.json().getJSONArray("value")
         val backups = (0 until items.length()).map { items.getJSONObject(it) }
@@ -91,6 +129,7 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
     }
 
     companion object {
+        const val DEFAULT_FOLDER = "OnyxNotes Backups"
         /** Overridable for tests. */
         var loginBase = "https://login.microsoftonline.com"
         var graphBase = "https://graph.microsoft.com/v1.0"

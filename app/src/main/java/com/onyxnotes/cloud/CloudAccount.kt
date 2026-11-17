@@ -26,6 +26,9 @@ abstract class CloudAccount(protected val context: Context) {
     val isConfigured get() = !clientId.isNullOrBlank()
     val isConnected get() = prefs.getString("refresh_token", null) != null
 
+    /** Connected, but with an older, narrower permission: connect again to use new features. */
+    val needsReconnect get() = isConnected && prefs.getString("granted_scope", scope) != scope
+
     fun lastUpload(): Long = prefs.getLong("last_ok", 0)
     fun lastError(): String? = prefs.getString("last_error", null)
     fun recordResult(error: String?) {
@@ -82,7 +85,11 @@ abstract class CloudAccount(protected val context: Context) {
                 continue
             }
             networkProblem = null
-            if (r.ok) { saveTokens(r.json()); onConnected(); return }
+            if (r.ok) {
+                saveTokens(r.json())
+                prefs.edit().putString("granted_scope", scope).commit()
+                onConnected(); return
+            }
             when (r.json().optString("error")) {
                 "authorization_pending" -> continue
                 "slow_down" -> interval += 5

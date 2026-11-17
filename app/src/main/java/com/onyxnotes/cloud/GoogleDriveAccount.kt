@@ -18,7 +18,7 @@ class GoogleDriveAccount(context: Context) : CloudAccount(context) {
     override val scope = "https://www.googleapis.com/auth/drive.file"
     override val clientId get() = CloudSetup.googleClientId(context)
     override val clientSecret get() = CloudSetup.googleClientSecret(context)
-    override val folderDescription = "the “$FOLDER_NAME” folder in your Google Drive"
+    override val folderDescription get() = "“${prefs.getString("folder_name", null) ?: FOLDER_NAME}” in your Google Drive"
 
     override fun onConnected() { runCatching { folderId() } }
 
@@ -28,10 +28,18 @@ class GoogleDriveAccount(context: Context) : CloudAccount(context) {
             val r = Http.request("GET", "$driveBase/files/$id?fields=id,trashed", auth())
             if (r.ok && !r.json().optBoolean("trashed")) return id
         }
+        return useNewFolder(prefs.getString("folder_name", null) ?: FOLDER_NAME)
+    }
+
+    /**
+     * Creates a folder called [name] at the top of your Drive and uses it from now on. (Google only
+     * lets OnyxNotes see folders it created; move this one anywhere in Drive and OnyxNotes follows it.)
+     */
+    fun useNewFolder(name: String): String {
         val r = Http.request("POST", "$driveBase/files?fields=id", auth() + ("Content-Type" to "application/json; charset=UTF-8"),
-            JSONObject().put("name", FOLDER_NAME).put("mimeType", "application/vnd.google-apps.folder").toString().toByteArray())
+            JSONObject().put("name", name).put("mimeType", "application/vnd.google-apps.folder").toString().toByteArray())
         if (!r.ok) throw Http.HttpError(r.code, r.body, "Creating the Google Drive folder")
-        return r.json().getString("id").also { prefs.edit().putString("folder_id", it).apply() }
+        return r.json().getString("id").also { prefs.edit().putString("folder_id", it).putString("folder_name", name).apply() }
     }
 
     override fun upload(file: java.io.File, name: String, progress: (Long, Long) -> Unit) {
