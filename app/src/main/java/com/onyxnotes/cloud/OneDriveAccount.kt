@@ -42,7 +42,13 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
         return id
     }
 
-    fun setFolder(id: String, path: String) = prefs.edit().putString("folder_id", id).putString("folder_path", path).apply()
+    fun setFolder(id: String, path: String) {
+        val changed = prefs.getString("folder_id", null) != id
+        prefs.edit().putString("folder_id", id).putString("folder_path", path).apply {
+            // A new folder starts fresh: upload the backup and all PDFs there.
+            if (changed) remove("pdf_state").remove("uploaded_stamp").remove("pdf_stamp")
+        }.apply()
+    }
 
     /** 403 here means the connection only has the old, app-folder-only access. */
     private fun denied(r: Http.Response): Nothing {
@@ -82,29 +88,39 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
         return r.json().let { Folder(it.getString("id"), it.getString("name")) }
     }
 
-    override fun upload(file: java.io.File, name: String, progress: (Long, Long) -> Unit) {
-        val item = "$graphBase/me/drive/items/${folderId()}:/$name:"
+    private fun enc(segment: String) = URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+
+    override fun uploadFile(file: java.io.File, folderPath: List<String>, name: String, mime: String, progress: (Long, Long) -> Unit): String {
+        // Path-based upload: OneDrive creates missing sub-folders and replaces an existing file
+        // at the same path (keeping its id and version history).
+        val path = (folderPath + name).joinToString("/") { enc(it) }
+        val item = "$graphBase/me/drive/items/${folderId()}:/$path:"
         val total = file.length()
         if (total <= 4L * 1024 * 1024) {
-            val r = retrying { Http.request("PUT", "$item/content", auth() + ("Content-Type" to "application/zip"), file.readBytes()) }
+            val r = retrying { Http.request("PUT", "$item/content", auth() + ("Content-Type" to mime), file.readBytes()) }
             if (!r.ok) throw Http.HttpError(r.code, r.body, "Uploading to OneDrive")
             progress(total, total)
-            return
+            return r.json().optString("id")
         }
         // Large files: an upload session, sent in chunks (no auth header on the session URL).
         // If OneDrive loses the session part-way ("Item not found"), start again once.
         var attempt = 0
         while (true) {
             try {
-                uploadInSession(file, item, total, progress)
-                return
+                return uploadInSession(file, item, total, progress)
             } catch (e: Http.HttpError) {
                 if (e.code != 404 || attempt++ >= 1) throw e
             }
         }
     }
 
-    private fun uploadInSession(file: java.io.File, item: String, total: Long, progress: (Long, Long) -> Unit) {
+    override fun deleteRemote(fileId: String) {
+        if (fileId.isEmpty()) return
+        val d = Http.request("DELETE", "$graphBase/me/drive/items/$fileId", auth())
+        if (!d.ok && d.code != 404) throw Http.HttpError(d.code, d.body, "Removing an old file from OneDrive")
+    }
+
+    private fun uploadInSession(file: java.io.File, item: String, total: Long, progress: (Long, Long) -> Unit): String {
         val s = Http.request("POST", "$item/createUploadSession", auth() + ("Content-Type" to "application/json"),
             JSONObject().put("item", JSONObject().put("@microsoft.graph.conflictBehavior", "replace")).toString().toByteArray())
         if (!s.ok) throw Http.HttpError(s.code, s.body, "Starting the OneDrive upload")
@@ -112,6 +128,7 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
         val chunks = ((total + CHUNK - 1) / CHUNK).toInt()
         var offset = 0L
         var n = 0
+        var last: Http.Response? = null
         while (offset < total) {
             val len = minOf(CHUNK.toLong(), total - offset).toInt()
             val chunk = readChunk(file, offset, len)
@@ -122,7 +139,9 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
             if (r.code !in listOf(200, 201, 202)) throw Http.HttpError(r.code, r.body, "Uploading part $n of $chunks to OneDrive")
             offset += len
             progress(offset, total)
+            last = r
         }
+        return last?.json()?.optString("id").orEmpty()
     }
 
     override fun prune(keep: Int) {

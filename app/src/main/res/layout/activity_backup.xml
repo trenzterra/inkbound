@@ -56,6 +56,14 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
 
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/cloudPdfs"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
+                android:text="Also upload each notebook as a PDF (in a “PDFs” folder; only changed notebooks are re-uploaded)"
+                android:textSize="16sp" />
+
             <TextView style="@style/SectionHeader" android:text="Or send one backup through the app" />
             <TextView android:id="@+id/toDrive" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Back up to Google Drive…" />
             <TextView android:id="@+id/toOneDrive" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Back up to OneDrive…" />

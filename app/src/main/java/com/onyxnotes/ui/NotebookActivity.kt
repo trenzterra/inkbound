@@ -234,7 +234,6 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.redo.isEnabled = redo.isNotEmpty()
         b.linkBack.visibility = if (linkHistory.isEmpty()) View.GONE else View.VISIBLE
         linkHistory.lastOrNull()?.let { b.linkBack.contentDescription = "Back to page ${it + 1}" }
-        b.lowLatencyBadge.visibility = if (b.canvas.isLowLatency) View.GONE else View.VISIBLE
     }
 
     // ------------------------------------------------------------------ pages
@@ -695,8 +694,6 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         (b.width.layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
             marginStart = if (side) 0 else dp(4); topMargin = if (side) dp(4) else 0
         }
-        b.lowLatencyBadge.maxWidth = if (side) dp(70) else Int.MAX_VALUE
-        b.lowLatencyBadge.textSize = if (side) 10f else 13f
         val lp = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
         when (pos) {
             ToolbarPosition.TOP -> b.topDock.addView(tools, lp)

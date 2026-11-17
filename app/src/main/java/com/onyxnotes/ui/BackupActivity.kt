@@ -80,6 +80,8 @@ class BackupActivity : AppCompatActivity() {
         b.backupNow.setOnClickListener { work("Backing up…") { AutoBackup.runBackup(this, force = true, ::report).getOrThrow() } }
         b.chooseFolder.text = "Choose backup folder on this device…"
 
+        b.cloudPdfs.isChecked = AutoBackup.cloudPdfs(this)
+        b.cloudPdfs.setOnCheckedChangeListener { _, on -> AutoBackup.setCloudPdfs(this, on) }
         b.includePdfs.isChecked = AutoBackup.includePdfs(this)
         b.includePdfs.setOnCheckedChangeListener { _, on -> AutoBackup.setIncludePdfs(this, on) }
 
@@ -143,7 +145,8 @@ class BackupActivity : AppCompatActivity() {
                     !acc.isConnected -> "Not connected."
                     acc.needsReconnect -> "Connected with older, narrower access. Connect again to choose any OneDrive folder (fixes “Item not found” upload errors)."
                     else -> buildString {
-                        append("Connected. Every automatic backup is uploaded to ${acc.folderDescription} (newest ${AutoBackup.KEEP} kept).")
+                        append("Connected. Every automatic backup is uploaded to ${acc.folderDescription} (newest ${AutoBackup.KEEP} kept)")
+                        append(if (AutoBackup.cloudPdfs(this@BackupActivity)) ", with each notebook as a PDF in its “PDFs” folder." else ".")
                         append("\nLast upload: ${acc.lastUpload().takeIf { it > 0 }?.let { fmt.format(Date(it)) } ?: "not yet"}")
                         acc.lastError()?.let { append("\nLast problem: $it") }
                     }

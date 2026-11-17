@@ -154,16 +154,6 @@
                 android:background="@drawable/tool_bg_flat"
                 android:contentDescription="Pen thickness"
                 android:padding="8dp" />
-
-            <TextView
-                android:id="@+id/lowLatencyBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:text="Standard input (not a Boox device)"
-                android:textColor="@color/muted"
-                android:textSize="13sp"
-                android:visibility="gone" />
         </LinearLayout>
     </HorizontalScrollView>
 

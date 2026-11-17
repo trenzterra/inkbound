@@ -392,6 +392,106 @@ class CloudBackupTest {
         assertEquals(GoogleDriveAccount.FOLDER_NAME, JSONObject(requests.first().second.decodeToString()).getString("name"))
     }
 
+    // ------------------------------------------------------------------ notebook PDFs in the cloud
+
+    /** A fake OneDrive that stores path-uploaded files by path (path-based upload = replace in place). */
+    private fun fakeOneDriveFiles(files: MutableMap<String, String>, deleted: MutableList<String>) {
+        handler = { r, _ ->
+            when {
+                folderOk(r) -> json(200, JSONObject().put("id", "APP"))
+                r.method == "PUT" && r.path!!.startsWith("/graph/me/drive/items/APP:/") -> {
+                    val path = java.net.URLDecoder.decode(r.path!!.removePrefix("/graph/me/drive/items/APP:/").removeSuffix(":/content"), "UTF-8")
+                    val id = files.getOrPut(path) { "id-" + path.hashCode() }
+                    json(201, JSONObject().put("id", id))
+                }
+                r.method == "DELETE" -> { val id = r.path!!.substringAfterLast('/'); deleted += id; files.entries.removeIf { it.value == id }; MockResponse().setResponseCode(204) }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+    }
+
+    @Test fun notebookPdfsAreUploadedInFoldersAndOnlyWhenChanged() {
+        val db = NotesDatabase.get(ctx)
+        val physics = db.createNotebook("Physics", PageTemplate.LINED)
+        val optics = db.createNotebook("Optics", PageTemplate.GRID, physics)
+        val history = db.createNotebook("History", PageTemplate.BLANK)
+        val acc = oneDriveWithFolder()
+        val files = LinkedHashMap<String, String>(); val deleted = ArrayList<String>()
+        fakeOneDriveFiles(files, deleted)
+
+        assertEquals(3, com.onyxnotes.cloud.PdfSync.sync(ctx, acc))
+        assertEquals(setOf("PDFs/Physics.pdf", "PDFs/Physics/Optics.pdf", "PDFs/History.pdf"), files.keys)
+        assertEquals(0, com.onyxnotes.cloud.PdfSync.sync(ctx, acc)) // nothing changed
+
+        Thread.sleep(5)
+        db.insertPage(optics, 1, PageTemplate.GRID) // edits Optics (and marks Physics as edited too)
+        requests.clear()
+        assertEquals(2, com.onyxnotes.cloud.PdfSync.sync(ctx, acc))
+        assertTrue(requests.none { it.first.path!!.contains("History") })
+
+        Thread.sleep(5)
+        db.renameNotebook(history, "World history")
+        com.onyxnotes.cloud.PdfSync.sync(ctx, acc)
+        assertTrue(files.containsKey("PDFs/World history.pdf"))
+        assertFalse("old PDF removed", files.containsKey("PDFs/History.pdf"))
+
+        db.deleteNotebook(physics)
+        com.onyxnotes.cloud.PdfSync.sync(ctx, acc)
+        assertEquals(setOf("PDFs/World history.pdf"), files.keys) // Physics and Optics PDFs removed too
+    }
+
+    @Test fun googleDrivePdfsGoIntoFoldersItCreatesAndOldCopiesAreRemoved() {
+        val db = NotesDatabase.get(ctx)
+        val physics = db.createNotebook("Physics", PageTemplate.LINED)
+        db.createNotebook("Optics", PageTemplate.GRID, physics)
+        val acc = GoogleDriveAccount(ctx); connected(acc)
+        ctx.getSharedPreferences("cloud_gdrive", Context.MODE_PRIVATE).edit().putString("folder_id", "ROOTF").commit()
+        val folders = HashMap<Pair<String, String>, String>() // (parent, name) → id
+        var n = 0
+        val deleted = ArrayList<String>()
+        handler = { r, body ->
+            val p = r.path!!
+            when {
+                p.startsWith("/drive/files/ROOTF?") -> json(200, JSONObject().put("id", "ROOTF"))
+                r.method == "GET" && p.startsWith("/drive/files?q=") -> {
+                    val q = java.net.URLDecoder.decode(p.substringAfter("q=").substringBefore('&'), "UTF-8")
+                    val parent = q.substringAfter("'").substringBefore("'")
+                    val name = q.substringAfter("name='").substringBefore("'")
+                    json(200, JSONObject().put("files", org.json.JSONArray().apply { folders[parent to name]?.let { put(JSONObject().put("id", it)) } }))
+                }
+                r.method == "POST" && p == "/drive/files?fields=id" -> {
+                    val m = JSONObject(body.decodeToString())
+                    val id = "folder${++n}"; folders[m.getJSONArray("parents").getString(0) to m.getString("name")] = id
+                    json(200, JSONObject().put("id", id))
+                }
+                p.startsWith("/upload/files?uploadType=resumable") ->
+                    MockResponse().setResponseCode(200).setHeader("Location", server.url("/res/${++n}").toString())
+                p.startsWith("/res/") -> json(200, JSONObject().put("id", "file${p.substringAfterLast('/')}"))
+                r.method == "DELETE" -> { deleted += p.substringAfterLast('/'); MockResponse().setResponseCode(204) }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        assertEquals(2, com.onyxnotes.cloud.PdfSync.sync(ctx, acc))
+        assertTrue("PDFs folder", folders.containsKey("ROOTF" to "PDFs"))
+        assertTrue("sub-notebook folder", folders.containsKey(folders["ROOTF" to "PDFs"]!! to "Physics"))
+        val foldersBefore = folders.size
+
+        Thread.sleep(5)
+        db.insertPage(physics, 1, PageTemplate.LINED)
+        com.onyxnotes.cloud.PdfSync.sync(ctx, acc)
+        assertEquals("folders reused", foldersBefore, folders.size)
+        assertTrue("replaced copies removed", deleted.isNotEmpty())
+    }
+
+    @Test fun choosingAnotherFolderStartsFresh() {
+        val acc = oneDriveWithFolder()
+        acc.setUploadedStamp(42); acc.setPdfStamp(42)
+        acc.prefs.edit().putString("pdf_state", "{\"x\":{\"path\":\"a\",\"id\":\"b\",\"stamp\":1}}").commit()
+        acc.setFolder("OTHER", "Elsewhere")
+        assertEquals(Long.MIN_VALUE, acc.uploadedStamp())
+        assertNull(acc.prefs.getString("pdf_state", null))
+    }
+
     // ------------------------------------------------------------------ automatic backups
 
     @Test fun automaticBackupUploadsAndRetriesFailedUploadsWithoutNewBackups() {
@@ -399,10 +499,12 @@ class CloudBackupTest {
         val acc = oneDriveWithFolder()
         var down = true
         val uploaded = ArrayList<String>()
+        val pdfs = ArrayList<String>()
         handler = { r, body ->
             when {
                 down -> MockResponse().setResponseCode(503)
                 folderOk(r) -> json(200, JSONObject().put("id", "APP"))
+                r.method == "PUT" && r.path!!.startsWith("/graph/me/drive/items/APP:/PDFs/") -> { pdfs += r.path!!; json(201, JSONObject().put("id", "pdf-" + r.path!!.hashCode())) }
                 r.method == "PUT" && r.path!!.startsWith("/graph/me/drive/items/APP:/") && r.path!!.endsWith(":/content") -> { uploaded += r.path!!; java.io.File(ctx.cacheDir, "cloud.zip").writeBytes(body); json(201, JSONObject()) }
                 r.path!!.contains("/children") -> json(200, JSONObject().put("value", JSONArray()))
                 else -> MockResponse().setResponseCode(404)
@@ -426,8 +528,11 @@ class CloudBackupTest {
         val check = File(ctx.cacheDir, "cloud.zip").inputStream().use { BackupManager.check(ctx, it) }
         assertTrue(check.ok); assertEquals(1, check.notebooks)
 
+        assertEquals(listOf("/graph/me/drive/items/APP:/PDFs/Synced.pdf:/content"), pdfs) // the notebook as a PDF too
+
         // Nothing changed and nothing pending: no upload.
         assertEquals("No changes since the last backup", runBlocking { AutoBackup.runBackup(ctx) }.getOrThrow())
         assertEquals(1, uploaded.size)
+        assertEquals(1, pdfs.size)
     }
 }

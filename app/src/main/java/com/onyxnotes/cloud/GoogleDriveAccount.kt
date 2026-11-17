@@ -39,20 +39,42 @@ class GoogleDriveAccount(context: Context) : CloudAccount(context) {
         val r = Http.request("POST", "$driveBase/files?fields=id", auth() + ("Content-Type" to "application/json; charset=UTF-8"),
             JSONObject().put("name", name).put("mimeType", "application/vnd.google-apps.folder").toString().toByteArray())
         if (!r.ok) throw Http.HttpError(r.code, r.body, "Creating the Google Drive folder")
-        return r.json().getString("id").also { prefs.edit().putString("folder_id", it).putString("folder_name", name).apply() }
+        return r.json().getString("id").also {
+            prefs.edit().putString("folder_id", it).putString("folder_name", name)
+                .remove("pdf_state").remove("uploaded_stamp").remove("pdf_stamp").apply() // new folder starts fresh
+        }
     }
 
-    override fun upload(file: java.io.File, name: String, progress: (Long, Long) -> Unit) {
+    private fun quote(v: String) = v.replace("\\", "\\\\").replace("'", "\\'")
+
+    /** Finds or creates the sub-folder [name] in [parentId] (only folders this app made are visible). */
+    private fun subFolder(parentId: String, name: String): String {
+        val q = URLEncoder.encode("'$parentId' in parents and name='${quote(name)}' and " +
+            "mimeType='application/vnd.google-apps.folder' and trashed=false", "UTF-8")
+        val r = Http.request("GET", "$driveBase/files?q=$q&fields=files(id)&pageSize=1", auth())
+        if (!r.ok) throw Http.HttpError(r.code, r.body, "Finding a Google Drive folder")
+        r.json().optJSONArray("files")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotEmpty() }?.let { return it }
+        val c = Http.request("POST", "$driveBase/files?fields=id", auth() + ("Content-Type" to "application/json; charset=UTF-8"),
+            JSONObject().put("name", name).put("mimeType", "application/vnd.google-apps.folder")
+                .put("parents", JSONArray().put(parentId)).toString().toByteArray())
+        if (!c.ok) throw Http.HttpError(c.code, c.body, "Creating a Google Drive folder")
+        return c.json().getString("id")
+    }
+
+    override fun uploadFile(file: java.io.File, folderPath: List<String>, name: String, mime: String, progress: (Long, Long) -> Unit): String {
+        var parent = folderId()
+        for (seg in folderPath) parent = subFolder(parent, seg)
         val total = file.length()
-        val meta = JSONObject().put("name", name).put("parents", JSONArray().put(folderId())).toString().toByteArray()
+        val meta = JSONObject().put("name", name).put("parents", JSONArray().put(parent)).toString().toByteArray()
         val start = Http.request("POST", "$uploadBase/files?uploadType=resumable&fields=id", auth() + mapOf(
             "Content-Type" to "application/json; charset=UTF-8",
-            "X-Upload-Content-Type" to "application/zip",
+            "X-Upload-Content-Type" to mime,
             "X-Upload-Content-Length" to total.toString(),
         ), meta)
         if (!start.ok) throw Http.HttpError(start.code, start.body, "Starting Google Drive upload")
         val session = start.header("Location") ?: throw IllegalStateException("Google Drive didn't return an upload address")
         var offset = 0L
+        var result = ""
         while (offset < total) {
             val len = minOf(CHUNK.toLong(), total - offset).toInt()
             val chunk = readChunk(file, offset, len)
@@ -61,9 +83,17 @@ class GoogleDriveAccount(context: Context) : CloudAccount(context) {
             }
             val last = offset + len == total
             if (!(r.code == 308 && !last) && !(r.ok && last)) throw Http.HttpError(r.code, r.body, "Uploading to Google Drive")
+            if (last) result = r.json().optString("id")
             offset += len
             progress(offset, total)
         }
+        return result
+    }
+
+    override fun deleteRemote(fileId: String) {
+        if (fileId.isEmpty()) return
+        val d = Http.request("DELETE", "$driveBase/files/$fileId", auth())
+        if (!d.ok && d.code != 404) throw Http.HttpError(d.code, d.body, "Removing an old file from Google Drive")
     }
 
     override fun prune(keep: Int) {

@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.onyxnotes.cloud.CloudSetup
+import com.onyxnotes.cloud.PdfSync
 import com.onyxnotes.data.NotesDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,6 +48,10 @@ object AutoBackup {
     /** Also store every notebook as a readable PDF inside each backup (on by default, for safety). */
     fun includePdfs(c: Context) = prefs(c).getBoolean("include_pdfs", true)
     fun setIncludePdfs(c: Context, on: Boolean) = prefs(c).edit().putBoolean("include_pdfs", on).remove(KEY_LAST_DATA_STAMP).apply()
+
+    /** Also keep a PDF of every notebook in the cloud folder (under "PDFs/"). On by default. */
+    fun cloudPdfs(c: Context) = prefs(c).getBoolean("cloud_pdfs", true)
+    fun setCloudPdfs(c: Context, on: Boolean) = prefs(c).edit().putBoolean("cloud_pdfs", on).apply()
 
     /** The app's own backup folder, used until you choose one. */
     fun appBackupDir(c: Context): File =
@@ -109,7 +114,8 @@ object AutoBackup {
         val stamp = dataStamp(c)
         val accounts = CloudSetup.accounts(c).filter { it.isConnected }
         val unchanged = !force && stamp == p.getLong(KEY_LAST_DATA_STAMP, -1L)
-        val pendingUploads = accounts.filter { it.uploadedStamp() != stamp }
+        val pdfs = cloudPdfs(c)
+        val pendingUploads = accounts.filter { it.uploadedStamp() != stamp || (pdfs && it.pdfStamp() != stamp) }
         if (unchanged && pendingUploads.isEmpty()) return@withContext Result.success("No changes since the last backup")
 
         val notes = ArrayList<String>()
@@ -142,10 +148,16 @@ object AutoBackup {
             var failed: Throwable? = null
             for (acc in if (unchanged) pendingUploads else accounts) {
                 try {
-                    acc.upload(file, file.name) { sent, total -> progress("Uploading to ${acc.displayName}… ${sent * 100 / total.coerceAtLeast(1)}%") }
-                    runCatching { acc.prune(KEEP) }
+                    if (acc.uploadedStamp() != stamp) {
+                        acc.upload(file, file.name) { sent, total -> progress("Uploading to ${acc.displayName}… ${sent * 100 / total.coerceAtLeast(1)}%") }
+                        runCatching { acc.prune(KEEP) }
+                        acc.setUploadedStamp(stamp)
+                    }
+                    if (pdfs && acc.pdfStamp() != stamp) {
+                        PdfSync.sync(c, acc, progress)
+                        acc.setPdfStamp(stamp)
+                    }
                     acc.recordResult(null)
-                    acc.setUploadedStamp(stamp)
                     notes += acc.displayName
                 } catch (t: Throwable) {
                     acc.recordResult(t.message ?: t.javaClass.simpleName)

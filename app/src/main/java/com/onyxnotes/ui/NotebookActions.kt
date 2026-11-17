@@ -39,7 +39,7 @@ class NotebookActions(
     private val importPdf = activity.registerForActivityResult(Pickers.OpenDocument()) { uri ->
         uri ?: return@registerForActivityResult
         val parent = importParent
-        val dialog = AlertDialog.Builder(activity).setMessage("Importing PDF…").setCancelable(false).show()
+        val dialog = AlertDialog.Builder(activity).setMessage("Importing PDF… (from Google Drive or OneDrive this includes downloading it)").setCancelable(false).show()
         activity.lifecycleScope.launch {
             val r = withContext(Dispatchers.IO) {
                 runCatching {

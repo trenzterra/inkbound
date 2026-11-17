@@ -54,6 +54,10 @@ abstract class CloudAccount(protected val context: Context) {
     fun uploadedStamp(): Long = prefs.getLong("uploaded_stamp", Long.MIN_VALUE)
     fun setUploadedStamp(stamp: Long) = prefs.edit().putLong("uploaded_stamp", stamp).apply()
 
+    /** Same, for the per-notebook PDFs. */
+    fun pdfStamp(): Long = prefs.getLong("pdf_stamp", Long.MIN_VALUE)
+    fun setPdfStamp(stamp: Long) = prefs.edit().putLong("pdf_stamp", stamp).apply()
+
     /** Step 1: ask the service for a code to show the user. */
     fun startSignIn(): DeviceCode {
         val r = Http.request("POST", deviceCodeUrl, mapOf("Content-Type" to "application/x-www-form-urlencoded"),
@@ -151,7 +155,21 @@ abstract class CloudAccount(protected val context: Context) {
     protected fun auth() = mapOf("Authorization" to "Bearer ${accessToken()}")
 
     /** Uploads [file] as [name] into the backup folder. [progress] gets (bytes sent, total). */
-    abstract fun upload(file: java.io.File, name: String, progress: (Long, Long) -> Unit = { _, _ -> })
+    fun upload(file: java.io.File, name: String, progress: (Long, Long) -> Unit = { _, _ -> }) {
+        uploadFile(file, emptyList(), name, "application/zip", progress)
+    }
+
+    /**
+     * Uploads [file] as [name] into [folderPath] (sub-folders of the backup folder, created as
+     * needed). Returns the uploaded file's id in the cloud.
+     */
+    abstract fun uploadFile(
+        file: java.io.File, folderPath: List<String>, name: String, mime: String,
+        progress: (Long, Long) -> Unit = { _, _ -> },
+    ): String
+
+    /** Removes a file this app uploaded (no error if it's already gone). */
+    abstract fun deleteRemote(fileId: String)
 
     /** Deletes the oldest OnyxNotes backups in the backup folder beyond [keep]. */
     abstract fun prune(keep: Int)
