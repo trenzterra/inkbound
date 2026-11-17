@@ -51,30 +51,153 @@ object BackupManager {
                 put("notebooks", nb); put("pages", pg); put("strokes", st)
             }
             ZipOutputStream(out).use { zip ->
-                zip.putNextEntry(ZipEntry(MANIFEST_ENTRY))
-                zip.write(manifest.toString(2).toByteArray())
-                zip.closeEntry()
                 zip.putNextEntry(ZipEntry(DB_ENTRY))
                 snapshot.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
-                // Imported PDFs referenced by the snapshot (files never change after import).
-                for (uuid in documentUuids(snapshot)) {
+                // Imported PDFs referenced by the snapshot (files never change after import), each
+                // with a size and SHA-256 fingerprint so restores and checks can prove it's intact.
+                val docs = org.json.JSONArray()
+                for ((uuid, title) in documentList(snapshot)) {
                     val f = PdfStore.fileFor(context, uuid)
                     if (!f.exists()) continue
                     zip.putNextEntry(ZipEntry("$DOC_DIR$uuid.pdf"))
-                    f.inputStream().use { it.copyTo(zip) }
+                    val sha = f.inputStream().use { copyWithSha256(it, zip) }
                     zip.closeEntry()
+                    docs.put(JSONObject().put("uuid", uuid).put("title", title).put("bytes", f.length()).put("sha256", sha))
                 }
+                manifest.put("documents", docs)
+                // Written last so it can list the PDFs' fingerprints (entry order doesn't matter).
+                zip.putNextEntry(ZipEntry(MANIFEST_ENTRY))
+                zip.write(manifest.toString(2).toByteArray())
+                zip.closeEntry()
             }
         } finally {
             snapshot.delete()
         }
     }
 
-    private fun documentUuids(dbFile: File): List<String> =
+    /** (uuid, title) of every imported PDF in a backup database; empty for backups made before PDF import. */
+    private fun documentList(dbFile: File): List<Pair<String, String>> =
         SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            db.rawQuery("SELECT uuid FROM documents", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+            val hasDocs = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='documents'", null).use { it.moveToFirst() }
+            if (!hasDocs) emptyList()
+            else db.rawQuery("SELECT uuid, title FROM documents", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
         }
+
+    /** Copies [input] to [out] and returns the SHA-256 of the bytes copied (hex). */
+    private fun copyWithSha256(input: InputStream, out: OutputStream): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            md.update(buf, 0, n)
+            out.write(buf, 0, n)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Result of checking a backup file without restoring it. */
+    class CheckResult(
+        val ok: Boolean,
+        val createdAt: Long?,
+        val notebooks: Int, val pages: Int, val strokes: Int,
+        /** (title, size in bytes, fingerprint verified) for each PDF found. */
+        val pdfs: List<Triple<String, Long, Boolean>>,
+        val problems: List<String>,
+        /** Bytes read from the backup file, i.e. its size. */
+        val backupBytes: Long,
+    ) {
+        fun summary(): String = buildString {
+            createdAt?.let { append("Backup made ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}\n") }
+            append("$notebooks notebooks · $pages pages · $strokes strokes\n")
+            if (pdfs.isNotEmpty()) {
+                append("\nImported PDFs:\n")
+                for ((title, size, verified) in pdfs) append("${if (verified) "✓" else "•"} $title — ${mb(size)}${if (verified) ", fingerprint matches" else ""}\n")
+                val total = pdfs.sumOf { it.second }
+                if (backupBytes in 1 until total) {
+                    append("\nThe PDFs total ${mb(total)} but the whole backup is ${mb(backupBytes)}: the backup is a ZIP file, " +
+                        "which compresses the parts of the PDFs that weren't already compressed. Nothing is left out.\n")
+                }
+            }
+            if (problems.isEmpty()) append("\nEverything needed to restore is present and intact.")
+            else { append("\nProblems:\n"); problems.forEach { append("✗ $it\n") } }
+        }
+
+        private fun mb(b: Long) = if (b >= 1_048_576) "%.1f MB".format(b / 1_048_576.0) else "%.0f KB".format(b / 1024.0)
+    }
+
+    /**
+     * Reads a backup completely and checks it can be restored: the database opens, every imported
+     * PDF it refers to is present, and each PDF matches the size and fingerprint recorded when the
+     * backup was made. Changes nothing.
+     */
+    fun check(context: Context, input: InputStream): CheckResult {
+        val work = File(context.cacheDir, "check-${System.nanoTime()}").apply { mkdirs() }
+        val counting = CountingInputStream(input)
+        val problems = ArrayList<String>()
+        try {
+            var manifest: JSONObject? = null
+            val found = HashMap<String, Pair<Long, String>>() // uuid → size, sha256
+            var foundDb = false
+            ZipInputStream(counting).use { zip ->
+                while (true) {
+                    val e = zip.nextEntry ?: break
+                    when {
+                        e.name == DB_ENTRY -> { File(work, "backup.db").outputStream().use { zip.copyTo(it) }; foundDb = true }
+                        e.name == MANIFEST_ENTRY -> manifest = runCatching { JSONObject(zip.readBytes().decodeToString()) }.getOrNull()
+                        e.name.startsWith(DOC_DIR) -> {
+                            val name = e.name.removePrefix(DOC_DIR)
+                            if (PdfStore.UUID_PDF.matches(name)) {
+                                val sink = CountingOutputStream()
+                                val sha = copyWithSha256(zip, sink)
+                                found[name.removeSuffix(".pdf")] = sink.count to sha
+                            }
+                        }
+                    }
+                }
+            }
+            if (!foundDb) return CheckResult(false, null, 0, 0, 0, emptyList(), listOf("This isn't an OnyxNotes backup (no notes database inside)."), counting.count)
+
+            val dbFile = File(work, "backup.db")
+            val counts = runCatching {
+                SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                    fun n(t: String) = db.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
+                    Triple(n("notebooks"), n("pages"), n("strokes"))
+                }
+            }.getOrElse { problems += "The notes database inside is damaged: ${it.message}"; Triple(0, 0, 0) }
+
+            val recorded = HashMap<String, JSONObject>()
+            manifest?.optJSONArray("documents")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { recorded[it.getString("uuid")] = it } }
+            val pdfs = ArrayList<Triple<String, Long, Boolean>>()
+            for ((uuid, title) in runCatching { documentList(dbFile) }.getOrDefault(emptyList())) {
+                val got = found[uuid]
+                val rec = recorded[uuid]
+                when {
+                    got == null -> problems += "The PDF “$title” is missing from the backup."
+                    rec != null && (rec.getLong("bytes") != got.first || rec.getString("sha256") != got.second) ->
+                        problems += "The PDF “$title” is damaged (it doesn't match the fingerprint taken when the backup was made)."
+                    else -> pdfs += Triple(title, got.first, rec != null)
+                }
+            }
+            return CheckResult(problems.isEmpty(), manifest?.optLong("createdAt")?.takeIf { it > 0 },
+                counts.first, counts.second, counts.third, pdfs, problems, counting.count)
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
+    private class CountingInputStream(private val inner: InputStream) : java.io.FilterInputStream(inner) {
+        var count = 0L; private set
+        override fun read(): Int = super.read().also { if (it >= 0) count++ }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) count += it }
+    }
+
+    private class CountingOutputStream : OutputStream() {
+        var count = 0L; private set
+        override fun write(b: Int) { count++ }
+        override fun write(b: ByteArray, off: Int, len: Int) { count += len }
+    }
 
     /**
      * Copies all rows into a fresh database file inside one read transaction, giving a
@@ -135,20 +258,37 @@ object BackupManager {
         val work = File(context.cacheDir, "restore-${System.nanoTime()}").apply { mkdirs() }
         val tmp = File(work, "backup.db")
         var foundDb = false
+        var manifest: JSONObject? = null
+        val shas = HashMap<String, String>()
         ZipInputStream(input).use { zip ->
             while (true) {
                 val e = zip.nextEntry ?: break
                 if (e.name == DB_ENTRY) {
                     tmp.outputStream().use { zip.copyTo(it) }
                     foundDb = true
+                } else if (e.name == MANIFEST_ENTRY) {
+                    manifest = runCatching { JSONObject(zip.readBytes().decodeToString()) }.getOrNull()
                 } else if (e.name.startsWith(DOC_DIR)) {
                     // Only plain "<uuid>.pdf" names are accepted (no paths can escape the folder).
                     val name = e.name.removePrefix(DOC_DIR)
-                    if (PdfStore.UUID_PDF.matches(name)) File(work, name).outputStream().use { zip.copyTo(it) }
+                    if (PdfStore.UUID_PDF.matches(name)) {
+                        shas[name.removeSuffix(".pdf")] = File(work, name).outputStream().use { copyWithSha256(zip, it) }
+                    }
                 }
             }
         }
         require(foundDb) { "Not an OnyxNotes backup file" }
+        // Never install a PDF that doesn't match the fingerprint recorded when the backup was made.
+        manifest?.optJSONArray("documents")?.let { docs ->
+            for (i in 0 until docs.length()) {
+                val d = docs.getJSONObject(i)
+                val got = shas[d.getString("uuid")]
+                if (got != null && got != d.getString("sha256")) {
+                    work.deleteRecursively()
+                    throw IllegalStateException("This backup is damaged: the PDF “${d.optString("title")}” inside it doesn't match its fingerprint. Nothing was restored.")
+                }
+            }
+        }
         try {
             val backup = SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READONLY)
             try {

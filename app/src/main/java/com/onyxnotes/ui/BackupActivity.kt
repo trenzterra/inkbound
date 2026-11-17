@@ -44,7 +44,13 @@ class BackupActivity : AppCompatActivity() {
     }
 
     private val backupFile = registerForActivityResult(ActivityResultContracts.CreateDocument(BackupManager.MIME)) { uri ->
-        uri?.let { u -> work("Backing up…") { contentResolver.openOutputStream(u)!!.use { BackupManager.writeBackup(this, it) }; "Backup saved" } }
+        uri?.let { u ->
+            checkWork("Backing up…") {
+                contentResolver.openOutputStream(u, "wt")!!.use { BackupManager.writeBackup(this, it) }
+                // Read the saved file back and check it, so you know it can be restored.
+                contentResolver.openInputStream(u)!!.use { BackupManager.check(this, it) }
+            }
+        }
     }
 
     private val restoreFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -57,6 +63,29 @@ class BackupActivity : AppCompatActivity() {
                         "Restore complete: ${r.added} added, ${r.updated} updated, ${r.skipped} already up to date"
                     }
                 }.setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    private val checkFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { u -> checkWork("Checking backup…") { contentResolver.openInputStream(u)!!.use { BackupManager.check(this, it) } } }
+    }
+
+    /** Runs [block] with a progress message and shows the backup check's findings. */
+    private fun checkWork(label: String, block: suspend () -> BackupManager.CheckResult) {
+        val dialog = AlertDialog.Builder(this).setMessage(label).setCancelable(false).show()
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { block() } }
+            dialog.dismiss()
+            updateStatus()
+            r.onSuccess { c ->
+                AlertDialog.Builder(this@BackupActivity)
+                    .setTitle(if (c.ok) "Backup checked ✓" else "Problems found in this backup")
+                    .setMessage(c.summary()).setPositiveButton("OK", null).show()
+            }
+            r.onFailure { e ->
+                AlertDialog.Builder(this@BackupActivity).setTitle("Something went wrong")
+                    .setMessage(e.message ?: e.javaClass.simpleName).setPositiveButton("OK", null).show()
+            }
         }
     }
 
@@ -77,6 +106,7 @@ class BackupActivity : AppCompatActivity() {
         b.backupToFile.setOnClickListener { backupFile.launch(BackupManager.suggestedFileName()) }
         b.shareBackup.setOnClickListener { shareBackup() }
         b.restore.setOnClickListener { restoreFile.launch(arrayOf("*/*")) }
+        b.checkBackup.setOnClickListener { checkFile.launch(arrayOf("*/*")) }
 
         b.autoEnabled.isChecked = AutoBackup.isEnabled(this)
         b.autoEnabled.setOnCheckedChangeListener { _, on -> AutoBackup.setEnabled(this, on); updateStatus() }

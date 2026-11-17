@@ -78,11 +78,12 @@
             <TextView android:id="@+id/backupToFile" style="@style/ActionButton" android:text="Save backup file…" />
             <TextView android:id="@+id/shareBackup" style="@style/ActionButton" android:text="Send backup to an app (OneDrive, Drive, email)…" />
             <TextView android:id="@+id/restore" style="@style/ActionButton" android:text="Restore from backup file…" />
+            <TextView android:id="@+id/checkBackup" style="@style/ActionButton" android:text="Check a backup file (without restoring)…" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="A .onyxnotes file is a ZIP holding a standard SQLite database with every notebook, page and stroke (full pen data, not just images). Restoring adds missing notebooks and keeps the newer copy of any notebook that exists in both places."
+                android:text="A .onyxnotes file is a ZIP holding a standard SQLite database with every notebook, page and stroke (full pen data, not just images). Restoring adds missing notebooks and keeps the newer copy of any notebook that exists in both places. Imported PDFs are stored inside with a fingerprint; a backup is usually smaller than its PDFs because the ZIP compresses the parts of them that weren't already compressed. Use Check to confirm a backup is complete without restoring it."
                 android:textColor="@color/muted"
                 android:textSize="14sp" />
         </LinearLayout>
