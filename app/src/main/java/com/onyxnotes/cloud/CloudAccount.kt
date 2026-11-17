@@ -21,7 +21,7 @@ abstract class CloudAccount(protected val context: Context) {
 
     class DeviceCode(val userCode: String, val verificationUrl: String, val deviceCode: String, val intervalSec: Int, val expiresInSec: Int)
 
-    protected val prefs get() = context.getSharedPreferences("cloud_$id", Context.MODE_PRIVATE)
+    internal val prefs get() = context.getSharedPreferences("cloud_$id", Context.MODE_PRIVATE)
 
     val isConfigured get() = !clientId.isNullOrBlank()
     val isConnected get() = prefs.getString("refresh_token", null) != null

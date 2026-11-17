@@ -102,8 +102,9 @@ class CloudBackupTest {
         assertEquals("ms-client-id", start["client_id"]); assertEquals("Files.ReadWrite.AppFolder offline_access", start["scope"])
         runBlocking { acc.finishSignIn(code) }
         assertTrue(acc.isConnected)
-        val poll = form(requests.last().second)
+        val poll = form(requests.last { it.first.path!!.endsWith("/token") }.second)
         assertEquals("urn:ietf:params:oauth:grant-type:device_code", poll["grant_type"]); assertEquals("DEV", poll["device_code"])
+        assertTrue("app folder opened right after connecting", requests.any { it.first.path!!.startsWith("/graph/me/drive/special/approot") })
         assertEquals("AT", acc.accessToken())
     }
 
@@ -207,9 +208,10 @@ class CloudBackupTest {
         val received = ByteArrayOutputStream()
         handler = { r, body ->
             when {
-                r.path!!.endsWith(":/createUploadSession") -> json(200, JSONObject().put("uploadUrl", server.url("/session/1").toString()))
+                r.path!!.startsWith("/graph/me/drive/special/approot") -> json(200, JSONObject().put("id", "APP").put("name", "OnyxNotes"))
+                r.path == "/graph/me/drive/items/APP:/OnyxNotes-backup-x.onyxnotes.zip:/createUploadSession" -> json(200, JSONObject().put("uploadUrl", server.url("/session/1").toString()))
                 r.path == "/session/1" -> { received.write(body); json(if (received.size() < 12 * 1024 * 1024) 202 else 201, JSONObject()) }
-                r.path!!.startsWith("/graph/me/drive/special/approot/children") -> json(200, JSONObject().put("value", JSONArray().apply {
+                r.path!!.startsWith("/graph/me/drive/items/APP/children") -> json(200, JSONObject().put("value", JSONArray().apply {
                     for (d in 10..22) put(JSONObject().put("id", "id$d").put("name", "OnyxNotes-backup-2026-01-${d}_0900.onyxnotes.zip"))
                     put(JSONObject().put("id", "other").put("name", "my-other-file.pdf"))
                 }))
@@ -225,6 +227,7 @@ class CloudBackupTest {
         assertEquals("bytes 0-10485759/${f.length()}", chunks[0].first.getHeader("Content-Range"))
         assertNull("no token sent to the upload URL", chunks[0].first.getHeader("Authorization"))
         assertEquals("Bearer AT", requests.first().first.getHeader("Authorization"))
+        assertEquals("Apps/OnyxNotes in your OneDrive", acc.folderDescription)
 
         acc.prune(10)
         val deleted = requests.filter { it.first.method == "DELETE" }.map { it.first.path!!.substringAfterLast('/') }
@@ -236,6 +239,7 @@ class CloudBackupTest {
         var failures = 1
         handler = { r, _ ->
             when {
+                r.path!!.startsWith("/graph/me/drive/special/approot") -> json(200, JSONObject().put("id", "APP"))
                 r.path!!.endsWith(":/createUploadSession") -> json(200, JSONObject().put("uploadUrl", server.url("/s").toString()))
                 r.path == "/s" -> if (failures-- > 0) MockResponse().setResponseCode(503) else json(201, JSONObject())
                 else -> MockResponse().setResponseCode(404)
@@ -243,6 +247,45 @@ class CloudBackupTest {
         }
         acc.upload(bigFile(5), "OnyxNotes-backup-y.onyxnotes.zip")
         assertEquals(2, requests.count { it.first.path == "/s" })
+    }
+
+    /** Reported: "Uploading to OneDrive failed (HTTP 404): Item not found". */
+    @Test fun oneDriveOpensItsAppFolderFirstAndUploadsByIdNotPath() {
+        val acc = OneDriveAccount(ctx); connected(acc)
+        handler = { r, _ ->
+            when {
+                // OneDrive named this account's app folder "Graph": name-based paths would 404.
+                r.path!!.startsWith("/graph/me/drive/special/approot") -> json(200, JSONObject().put("id", "F1").put("name", "Graph"))
+                r.method == "PUT" && r.path == "/graph/me/drive/items/F1:/OnyxNotes-backup-s.onyxnotes.zip:/content" -> json(201, JSONObject())
+                else -> json(404, JSONObject().put("error", JSONObject().put("code", "itemNotFound").put("message", "Item not found")))
+            }
+        }
+        acc.upload(bigFile(1), "OnyxNotes-backup-s.onyxnotes.zip")
+        assertEquals("GET", requests.first().first.method) // folder opened (and created if needed) first
+        assertEquals("Apps/Graph in your OneDrive", acc.folderDescription)
+    }
+
+    @Test fun oneDriveRestartsALostUploadSessionOnce() {
+        val acc = OneDriveAccount(ctx); connected(acc)
+        var sessions = 0
+        handler = { r, _ ->
+            when {
+                r.path!!.startsWith("/graph/me/drive/special/approot") -> json(200, JSONObject().put("id", "APP"))
+                r.path!!.endsWith(":/createUploadSession") -> { sessions++; json(200, JSONObject().put("uploadUrl", server.url("/s$sessions").toString())) }
+                r.path == "/s1" -> json(404, JSONObject().put("error", JSONObject().put("code", "itemNotFound").put("message", "Item not found")))
+                r.path == "/s2" -> json(201, JSONObject())
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        acc.upload(bigFile(5), "OnyxNotes-backup-r.onyxnotes.zip")
+        assertEquals(2, sessions)
+    }
+
+    @Test fun oneDriveErrorsSayWhichStepFailed() {
+        val acc = OneDriveAccount(ctx); connected(acc)
+        handler = { _, _ -> json(404, JSONObject().put("error", JSONObject().put("code", "itemNotFound").put("message", "Item not found"))) }
+        val e = runCatching { acc.upload(bigFile(1), "OnyxNotes-backup-e.onyxnotes.zip") }.exceptionOrNull()!!
+        assertTrue(e.message, e.message!!.startsWith("Opening the OnyxNotes folder in OneDrive failed (HTTP 404): Item not found"))
     }
 
     @Test fun googleResumableUploadIntoItsFolder() {
@@ -278,7 +321,8 @@ class CloudBackupTest {
         handler = { r, body ->
             when {
                 down -> MockResponse().setResponseCode(503)
-                r.method == "PUT" && r.path!!.endsWith(":/content") -> { uploaded += r.path!!; java.io.File(ctx.cacheDir, "cloud.zip").writeBytes(body); json(201, JSONObject()) }
+                r.path!!.startsWith("/graph/me/drive/special/approot") -> json(200, JSONObject().put("id", "APP"))
+                r.method == "PUT" && r.path!!.startsWith("/graph/me/drive/items/APP:/") && r.path!!.endsWith(":/content") -> { uploaded += r.path!!; java.io.File(ctx.cacheDir, "cloud.zip").writeBytes(body); json(201, JSONObject()) }
                 r.path!!.contains("/children") -> json(200, JSONObject().put("value", JSONArray()))
                 else -> MockResponse().setResponseCode(404)
             }
