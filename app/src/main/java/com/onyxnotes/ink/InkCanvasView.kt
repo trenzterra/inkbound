@@ -13,6 +13,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import com.onyxnotes.data.BackgroundStyle
 import com.onyxnotes.data.IdGen
 import com.onyxnotes.data.PageGeometry
 import com.onyxnotes.data.PageTemplate
@@ -54,6 +55,7 @@ class InkCanvasView @JvmOverloads constructor(
     private var pageId: Long = -1
     private var template = PageTemplate.BLANK
     private val strokes = ArrayList<Stroke>()
+    private var bgStyle = BackgroundStyle()
     private var pageW = PageGeometry.WIDTH
     private var pageH = PageGeometry.HEIGHT
     private var pdfBitmap: android.graphics.Bitmap? = null
@@ -164,7 +166,9 @@ class InkCanvasView @JvmOverloads constructor(
         pageId: Long, template: PageTemplate, pageStrokes: List<Stroke>,
         pdf: android.graphics.Bitmap? = null, pdfArea: RectF? = null,
         width: Float = PageGeometry.WIDTH, height: Float = PageGeometry.HEIGHT,
+        style: BackgroundStyle = BackgroundStyle(),
     ) {
+        this.bgStyle = style
         val sizeChanged = width != pageW || height != pageH
         pageW = width; pageH = height
         if (sizeChanged && this.width > 0 && this.height > 0) relayout()
@@ -185,8 +189,9 @@ class InkCanvasView @JvmOverloads constructor(
         rebuildContent(); refreshSurface()
     }
 
-    fun setTemplate(template: PageTemplate) {
+    fun setBackground(template: PageTemplate, style: BackgroundStyle) {
         this.template = template
+        this.bgStyle = style
         rebuildContent(); refreshSurface()
     }
 
@@ -311,7 +316,7 @@ class InkCanvasView @JvmOverloads constructor(
         c.save()
         c.concat(pageToView)
         c.clipRect(0f, 0f, pageW, pageH)
-        PageRenderer.drawPage(c, template, strokes, pdfBitmap, pdfRect, pageW, pageH)
+        PageRenderer.drawPage(c, template, strokes, pdfBitmap, pdfRect, pageW, pageH, bgStyle)
         if (selected.isNotEmpty()) drawSelection(c)
         c.restore()
     }

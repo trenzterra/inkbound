@@ -19,6 +19,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.onyxnotes.R
 import com.onyxnotes.backup.AutoBackup
+import com.onyxnotes.data.BackgroundStyle
 import com.onyxnotes.data.DbWriter
 import com.onyxnotes.data.Notebook
 import com.onyxnotes.data.NotesDatabase
@@ -220,7 +221,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             .setPositiveButton("Create & open") { _, _ ->
                 val t = input.text.toString().trim().ifEmpty { "Untitled" }
                 lifecycleScope.launch {
-                    val id = DbWriter.read { db.createNotebook(t, pages.getOrNull(pageIndex)?.template ?: notebook.template, notebook.id, PageSizes.newPageHeight(this@NotebookActivity)) }
+                    val id = DbWriter.read { db.createNotebook(t, pages.getOrNull(pageIndex)?.template ?: notebook.template, notebook.id, PageSizes.newPageHeight(this@NotebookActivity), pages.getOrNull(pageIndex)?.takeIf { it.docId == null }?.style ?: BackgroundPrefs.last(this@NotebookActivity)) }
                     startActivity(intent(this@NotebookActivity, id))
                 }
             }
@@ -243,7 +244,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         lifecycleScope.launch {
             pages = DbWriter.read { db.listPages(notebook.id) }
             if (pages.isEmpty()) {
-                DbWriter.read { db.insertPage(notebook.id, 0, notebook.template, PageSizes.newPageHeight(this@NotebookActivity)) }
+                DbWriter.read { db.insertPage(notebook.id, 0, notebook.template, PageSizes.newPageHeight(this@NotebookActivity), BackgroundPrefs.last(this@NotebookActivity)) }
                 pages = DbWriter.read { db.listPages(notebook.id) }
             }
             showPage(targetIndex.coerceIn(0, pages.lastIndex))
@@ -263,7 +264,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             val bmp = if (rect != null && uuid != null) renderPdf(uuid, page.docPage, rect) else null
             if (pages.getOrNull(pageIndex)?.id != page.id) return@launch
             pdfRect = rect; pdfUuid = uuid; pdfLinks = links
-            b.canvas.showPage(page.id, page.template, strokes, bmp, rect, page.width, page.height)
+            b.canvas.showPage(page.id, page.template, strokes, bmp, rect, page.width, page.height, page.style)
             updateNav()
             updateToc(page)
             prefetch(index + 1)
@@ -374,9 +375,12 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     private fun addPage(position: Int) {
-        val template = pages.getOrNull(pageIndex)?.template ?: notebook.template
+        // New pages look like the page you're on (or your last background, next to a PDF page).
+        val current = pages.getOrNull(pageIndex)
+        val template = if (current == null || current.docId != null) notebook.template else current.template
+        val style = if (current == null || current.docId != null) BackgroundPrefs.last(this) else current.style
         lifecycleScope.launch {
-            DbWriter.read { db.insertPage(notebook.id, position, template, PageSizes.newPageHeight(this@NotebookActivity)) }
+            DbWriter.read { db.insertPage(notebook.id, position, template, PageSizes.newPageHeight(this@NotebookActivity), style) }
             pages = DbWriter.read { db.listPages(notebook.id) }
             showPage(position.coerceIn(0, pages.lastIndex))
         }
@@ -745,18 +749,137 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         }
     }
 
+    /**
+     * Page background: template, line / grid / dot spacing, line width (dot size) and shade, with a
+     * live preview. Applies to this page or to every handwritten page of the notebook.
+     */
     private fun templateDialog() {
-        val labels = PageTemplate.entries.map { it.label }.toTypedArray()
         val page = pages[pageIndex]
-        show(AlertDialog.Builder(this).setTitle("Page background")
-            .setSingleChoiceItems(labels, page.template.ordinal) { d, which ->
-                d.dismiss()
-                val t = PageTemplate.entries[which]
-                pages = pages.toMutableList().also { it[pageIndex] = page.copy(template = t) }
-                b.canvas.setTemplate(t)
-                DbWriter.write { db.setPageTemplate(page.id, t); db.setNotebookTemplate(notebook.id, t) }
-                notebook = notebook.copy(template = t)
-            }.create())
+        val isPdfPage = page.docId != null
+        var template = if (isPdfPage) notebook.template else page.template
+        var style = if (isPdfPage) BackgroundPrefs.last(this) else page.style
+        val mm = BackgroundStyle.MM_PER_UNIT
+        lateinit var refresh: () -> Unit
+
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(4))
+        }
+        fun chipRow(labels: List<String>, isOn: (Int) -> Boolean, onPick: (Int) -> Unit): android.widget.LinearLayout {
+            val row = android.widget.LinearLayout(this)
+            labels.forEachIndexed { i, l ->
+                row.addView(android.widget.TextView(this).apply {
+                    text = l; gravity = android.view.Gravity.CENTER; textSize = 14f
+                    setTextColor(getColorStateList(R.color.tool_text))
+                    setBackgroundResource(R.drawable.tool_bg)
+                    setPadding(dp(6), dp(8), dp(6), dp(8))
+                    tag = i
+                    setOnClickListener { onPick(i); refresh() }
+                }, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            }
+            row.tag = isOn
+            return row
+        }
+        fun label() = android.widget.TextView(this).apply { textSize = 14f; setTextColor(Color.BLACK); setPadding(0, dp(12), 0, 0) }
+
+        if (isPdfPage) root.addView(android.widget.TextView(this).apply {
+            text = "This page shows a PDF, so its background isn't visible. Settings apply to the notebook's handwritten pages."
+            textSize = 13f; setTextColor(Color.DKGRAY); setPadding(0, 0, 0, dp(8))
+        })
+        val templates = chipRow(PageTemplate.entries.map { it.label }, { template.ordinal == it }) { template = PageTemplate.entries[it] }
+        root.addView(templates)
+
+        val preview = android.widget.ImageView(this).apply {
+            setBackgroundResource(R.drawable.card_bg); setPadding(dp(2), dp(2), dp(2), dp(2))
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+        }
+        root.addView(preview, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(170)).apply { topMargin = dp(10) })
+
+        val spacingLabel = label(); root.addView(spacingLabel)
+        val spacingBar = android.widget.SeekBar(this).apply { max = 34 } // 3 … 20 mm in 0.5 mm steps
+        root.addView(spacingBar)
+        val presets = chipRow(listOf("5 mm", "6 mm", "7 mm", "8.7 mm", "10 mm"), { false }) { i ->
+            style = style.copy(spacing = floatArrayOf(5f, 6f, 7.1f, 8.7f, 10f)[i] / mm)
+        }
+        root.addView(presets)
+
+        val widthLabel = label(); root.addView(widthLabel)
+        val widthBar = android.widget.SeekBar(this).apply { max = 22 } // 0.5 … 6 in 0.25 steps
+        root.addView(widthBar)
+
+        root.addView(label().apply { text = "Shade" })
+        val shades = intArrayOf(BackgroundStyle.SHADE_LIGHT, BackgroundStyle.SHADE_MEDIUM, BackgroundStyle.SHADE_DARK, BackgroundStyle.SHADE_BLACK)
+        val shadeRow = chipRow(listOf("Light", "Medium", "Dark", "Black"), { shades[it] == style.shade }) { style = style.copy(shade = shades[it]) }
+        root.addView(shadeRow)
+        root.addView(android.widget.TextView(this).apply {
+            text = "Reset to default"; textSize = 14f; setTextColor(Color.DKGRAY)
+            setPadding(0, dp(14), 0, dp(4))
+            paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+            setOnClickListener { style = BackgroundStyle(); refresh() }
+        })
+
+        var updating = false
+        refresh = {
+            updating = true
+            for (row in listOf(templates, shadeRow)) {
+                @Suppress("UNCHECKED_CAST") val on = row.tag as (Int) -> Boolean
+                for (i in 0 until row.childCount) row.getChildAt(i).isSelected = on(i)
+            }
+            val noun = when (template) { PageTemplate.GRID -> "Grid size"; PageTemplate.DOTS -> "Dot spacing"; else -> "Line spacing" }
+            spacingLabel.text = "$noun: ${"%.1f".format(style.spacing * mm)} mm on screen"
+            widthLabel.text = (if (template == PageTemplate.DOTS) "Dot size: " else "Line width: ") + "%.2f".format(style.lineWidth).trimEnd('0').trimEnd('.')
+            spacingBar.progress = ((style.spacing * mm - 3f) * 2f).roundToInt()
+            widthBar.progress = ((style.lineWidth - 0.5f) * 4f).roundToInt()
+            val blank = template == PageTemplate.BLANK
+            for (v in listOf(spacingLabel, spacingBar, presets, widthLabel, widthBar)) v.visibility = if (blank) View.GONE else View.VISIBLE
+            // Preview: the top of a page at the same scale as on screen (dialog width ≈ part of the page).
+            val pw = (resources.displayMetrics.widthPixels * 0.8f).toInt().coerceAtLeast(200)
+            val ph = dp(166)
+            val scale = resources.displayMetrics.widthPixels / page.width
+            val bmp = android.graphics.Bitmap.createBitmap(pw, ph, android.graphics.Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp); c.scale(scale, scale)
+            com.onyxnotes.ink.PageRenderer.drawBackground(c, template, pw / scale, ph / scale, style)
+            preview.setImageBitmap(bmp)
+            updating = false
+        }
+        spacingBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, fromUser: Boolean) {
+                if (fromUser && !updating) { style = style.copy(spacing = (3f + p / 2f) / mm); refresh() }
+            }
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+        })
+        widthBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, fromUser: Boolean) {
+                if (fromUser && !updating) { style = style.copy(lineWidth = 0.5f + p / 4f); refresh() }
+            }
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+        })
+        refresh()
+
+        val builder = AlertDialog.Builder(this).setTitle("Page background")
+            .setView(android.widget.ScrollView(this).apply { addView(root) })
+            .setNeutralButton("All pages") { _, _ -> applyBackground(template, style, allPages = true) }
+            .setNegativeButton("Cancel", null)
+        if (!isPdfPage) builder.setPositiveButton("This page") { _, _ -> applyBackground(template, style, allPages = false) }
+        show(builder.create())
+    }
+
+    private fun applyBackground(template: PageTemplate, style: BackgroundStyle, allPages: Boolean) {
+        BackgroundPrefs.remember(this, style)
+        notebook = notebook.copy(template = template)
+        val page = pages[pageIndex]
+        lifecycleScope.launch {
+            DbWriter.read {
+                if (allPages) db.setNotebookBackground(notebook.id, template, style)
+                else { db.setPageBackground(page.id, template, style); db.setNotebookTemplate(notebook.id, template) }
+            }
+            pages = DbWriter.read { db.listPages(notebook.id) }
+            val now = pages.getOrNull(pageIndex) ?: return@launch
+            b.canvas.setBackground(now.template, now.style)
+            if (allPages) toast("Background applied to all handwritten pages")
+        }
     }
 
     private fun renameDialog() {

@@ -122,6 +122,7 @@ class SubNotebookTest {
             assertEquals(nb.createdAt, nb.datedAt)               // v3: date starts as creation date
             assertNull(upgraded.listPages(nb.id).single().docId) // v3: ordinary page
             assertEquals(1872f, upgraded.listPages(nb.id).single().height) // v4: old pages stay 3:4
+            assertEquals(com.onyxnotes.data.BackgroundStyle(), upgraded.listPages(nb.id).single().style) // v5: same look
             val child = upgraded.createNotebook("New topic", PageTemplate.LINED, nb.id)
             assertEquals(listOf(child), upgraded.listChildren(nb.id).map { it.id })
             upgraded.deleteNotebook(nb.id)

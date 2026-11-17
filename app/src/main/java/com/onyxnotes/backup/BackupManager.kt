@@ -431,10 +431,12 @@ object BackupManager {
         val pageCols = columns(backup, "pages")
         val hasDocs = "doc_id" in pageCols
         val hasSize = "height" in pageCols
+        val hasStyle = "bg_spacing" in pageCols
         backup.rawQuery(
             "SELECT id, uuid, position, template, created_at, updated_at, " +
                 (if (hasDocs) "doc_id, doc_page, " else "NULL, 0, ") +
-                (if (hasSize) "width, height" else "1404, 1872") + " FROM pages WHERE notebook_id=?",
+                (if (hasSize) "width, height, " else "1404, 1872, ") +
+                (if (hasStyle) "bg_spacing, bg_line_width, bg_shade" else "62, 1.5, 184") + " FROM pages WHERE notebook_id=?",
             arrayOf(backupNotebookId.toString())
         ).use { pc ->
             while (pc.moveToNext()) {
@@ -453,6 +455,9 @@ object BackupManager {
                     put("doc_page", pc.getInt(7))
                     put("width", pc.getDouble(8))
                     put("height", pc.getDouble(9))
+                    put("bg_spacing", pc.getDouble(10))
+                    put("bg_line_width", pc.getDouble(11))
+                    put("bg_shade", pc.getInt(12))
                 })
                 backup.rawQuery(
                     "SELECT pen, color, width, points, created_at FROM strokes WHERE page_id=?",

@@ -146,7 +146,7 @@ class NotebookActions(
             .setPositiveButton("Create") { _, _ ->
                 val title = input.text.toString().trim().ifEmpty { "Untitled" }
                 activity.lifecycleScope.launch {
-                    val id = DbWriter.read { db.createNotebook(title, PageTemplate.entries[chosen], parent?.id, PageSizes.newPageHeight(activity)) }
+                    val id = DbWriter.read { db.createNotebook(title, PageTemplate.entries[chosen], parent?.id, PageSizes.newPageHeight(activity), BackgroundPrefs.last(activity)) }
                     onChanged()
                     if (openAfter) openPages(id)
                 }

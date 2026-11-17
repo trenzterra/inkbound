@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import com.onyxnotes.data.BackgroundStyle
 import com.onyxnotes.data.PageGeometry
 import com.onyxnotes.data.PageTemplate
 import com.onyxnotes.data.PenType
@@ -110,31 +111,38 @@ object PageRenderer {
         style = Paint.Style.FILL
     }
 
-    const val SPACING = 62f
+    /** Margin line of lined paper: a soft red that stays visible on colour e-ink. */
+    val MARGIN_COLOR = Color.rgb(0xE0, 0x9A, 0x9A)
 
-    fun drawBackground(canvas: Canvas, template: PageTemplate, w: Float = PageGeometry.WIDTH, h: Float = PageGeometry.HEIGHT) {
+    fun drawBackground(
+        canvas: Canvas, template: PageTemplate, w: Float = PageGeometry.WIDTH, h: Float = PageGeometry.HEIGHT,
+        style: BackgroundStyle = BackgroundStyle(),
+    ) = synchronized(linePaint) {
         canvas.drawColor(Color.WHITE)
+        val sp = style.spacing.coerceAtLeast(4f)
+        linePaint.strokeWidth = style.lineWidth
+        linePaint.color = Color.rgb(style.shade, style.shade, style.shade)
         when (template) {
             PageTemplate.BLANK -> Unit
             PageTemplate.LINED -> {
-                var y = SPACING * 2
-                while (y < h - SPACING / 2) { canvas.drawLine(0f, y, w, y, linePaint); y += SPACING }
-                linePaint.color = Color.rgb(0xE0, 0x9A, 0x9A)
-                canvas.drawLine(SPACING * 1.8f, 0f, SPACING * 1.8f, h, linePaint)
-                linePaint.color = Color.rgb(0xB8, 0xB8, 0xB8)
+                var y = sp * 2
+                while (y < h - sp / 2) { canvas.drawLine(0f, y, w, y, linePaint); y += sp }
+                linePaint.color = MARGIN_COLOR
+                canvas.drawLine(sp * 1.8f, 0f, sp * 1.8f, h, linePaint)
             }
             PageTemplate.GRID -> {
-                var y = SPACING
-                while (y < h) { canvas.drawLine(0f, y, w, y, linePaint); y += SPACING }
-                var x = SPACING
-                while (x < w) { canvas.drawLine(x, 0f, x, h, linePaint); x += SPACING }
+                var y = sp
+                while (y < h) { canvas.drawLine(0f, y, w, y, linePaint); y += sp }
+                var x = sp
+                while (x < w) { canvas.drawLine(x, 0f, x, h, linePaint); x += sp }
             }
             PageTemplate.DOTS -> {
-                var y = SPACING
+                dotPaint.color = Color.rgb(style.dotShade, style.dotShade, style.dotShade)
+                var y = sp
                 while (y < h) {
-                    var x = SPACING
-                    while (x < w) { canvas.drawCircle(x, y, 2.6f, dotPaint); x += SPACING }
-                    y += SPACING
+                    var x = sp
+                    while (x < w) { canvas.drawCircle(x, y, style.dotRadius, dotPaint); x += sp }
+                    y += sp
                 }
             }
         }
@@ -151,8 +159,9 @@ object PageRenderer {
         canvas: Canvas, template: PageTemplate, strokes: List<Stroke>,
         pdf: Bitmap? = null, pdfRect: RectF? = null,
         pageW: Float = PageGeometry.WIDTH, pageH: Float = PageGeometry.HEIGHT,
+        style: BackgroundStyle = BackgroundStyle(),
     ) {
-        drawBackground(canvas, if (pdfRect != null) PageTemplate.BLANK else template, pageW, pageH)
+        drawBackground(canvas, if (pdfRect != null) PageTemplate.BLANK else template, pageW, pageH, style)
         if (pdfRect != null) {
             if (pdf != null) canvas.drawBitmap(pdf, null, pdfRect, bitmapPaint)
             canvas.drawRect(pdfRect, pdfBorder)

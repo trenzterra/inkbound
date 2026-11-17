@@ -18,7 +18,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 4
+        const val DB_VERSION = 5
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
@@ -81,7 +81,10 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 doc_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
                 doc_page INTEGER NOT NULL DEFAULT 0,
                 width REAL NOT NULL DEFAULT 1404,
-                height REAL NOT NULL DEFAULT 1872)""",
+                height REAL NOT NULL DEFAULT 1872,
+                bg_spacing REAL NOT NULL DEFAULT 62,
+                bg_line_width REAL NOT NULL DEFAULT 1.5,
+                bg_shade INTEGER NOT NULL DEFAULT 184)""",
             "CREATE INDEX idx_pages_notebook ON pages(notebook_id, position)",
             """CREATE TABLE strokes (
                 id INTEGER PRIMARY KEY,
@@ -127,6 +130,12 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             // v4: pages have their own size. Existing pages keep the original 3:4 shape.
             db.execSQL("ALTER TABLE pages ADD COLUMN width REAL NOT NULL DEFAULT 1404")
             db.execSQL("ALTER TABLE pages ADD COLUMN height REAL NOT NULL DEFAULT 1872")
+        }
+        if (oldVersion < 5) {
+            // v5: per-page background style. Defaults are exactly the previous look.
+            db.execSQL("ALTER TABLE pages ADD COLUMN bg_spacing REAL NOT NULL DEFAULT 62")
+            db.execSQL("ALTER TABLE pages ADD COLUMN bg_line_width REAL NOT NULL DEFAULT 1.5")
+            db.execSQL("ALTER TABLE pages ADD COLUMN bg_shade INTEGER NOT NULL DEFAULT 184")
         }
     }
 
@@ -185,12 +194,13 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     fun createNotebook(
         title: String, template: PageTemplate, parentId: Long? = null, pageHeight: Float = PageGeometry.HEIGHT,
+        style: BackgroundStyle = BackgroundStyle(),
     ): Long {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val id = insertNotebookRow(db, title, template, parentId)
-            insertPageRow(db, id, 0, template, height = pageHeight)
+            insertPageRow(db, id, 0, template, height = pageHeight, style = style)
             db.setTransactionSuccessful()
             return id
         } finally {
@@ -398,13 +408,14 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     fun listPages(notebookId: Long): List<Page> {
         val out = ArrayList<Page>()
         readableDatabase.rawQuery(
-            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page, width, height FROM pages WHERE notebook_id=? ORDER BY position",
+            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page, width, height, bg_spacing, bg_line_width, bg_shade FROM pages WHERE notebook_id=? ORDER BY position",
             arrayOf(notebookId.toString())
         ).use { c ->
             while (c.moveToNext()) {
                 out += Page(
                     c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3), PageTemplate.fromId(c.getInt(4)),
-                    if (c.isNull(5)) null else c.getLong(5), c.getInt(6), c.getFloat(7), c.getFloat(8)
+                    if (c.isNull(5)) null else c.getLong(5), c.getInt(6), c.getFloat(7), c.getFloat(8),
+                    BackgroundStyle(c.getFloat(9), c.getFloat(10), c.getInt(11)),
                 )
             }
         }
@@ -412,7 +423,10 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     }
 
     /** Inserts a new page at [position] (0-based), shifting later pages down. */
-    fun insertPage(notebookId: Long, position: Int, template: PageTemplate, height: Float = PageGeometry.HEIGHT): Long {
+    fun insertPage(
+        notebookId: Long, position: Int, template: PageTemplate, height: Float = PageGeometry.HEIGHT,
+        style: BackgroundStyle = BackgroundStyle(),
+    ): Long {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -420,7 +434,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 "UPDATE pages SET position = position + 1 WHERE notebook_id=? AND position>=?",
                 arrayOf<Any>(notebookId, position)
             )
-            val id = insertPageRow(db, notebookId, position, template, height = height)
+            val id = insertPageRow(db, notebookId, position, template, height = height, style = style)
             touchNotebookIn(db, notebookId)
             db.setTransactionSuccessful()
             return id
@@ -453,6 +467,33 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         }, "id=?", arrayOf(pageId.toString()))
     }
 
+    /** Sets a page's background (template + style). */
+    fun setPageBackground(pageId: Long, template: PageTemplate, style: BackgroundStyle) {
+        writableDatabase.update("pages", backgroundValues(template, style), "id=?", arrayOf(pageId.toString()))
+    }
+
+    /** Sets the background of every handwritten page of a notebook (PDF pages keep their PDF). */
+    fun setNotebookBackground(notebookId: Long, template: PageTemplate, style: BackgroundStyle) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.update("pages", backgroundValues(template, style), "notebook_id=? AND doc_id IS NULL", arrayOf(notebookId.toString()))
+            db.update("notebooks", ContentValues().apply { put("template", template.id) }, "id=?", arrayOf(notebookId.toString()))
+            touchNotebookIn(db, notebookId)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun backgroundValues(template: PageTemplate, style: BackgroundStyle) = ContentValues().apply {
+        put("template", template.id)
+        put("bg_spacing", style.spacing)
+        put("bg_line_width", style.lineWidth)
+        put("bg_shade", style.shade)
+        put("updated_at", System.currentTimeMillis())
+    }
+
     fun setPageTemplate(pageId: Long, template: PageTemplate) {
         writableDatabase.update("pages", ContentValues().apply {
             put("template", template.id)
@@ -463,6 +504,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     private fun insertPageRow(
         db: SQLiteDatabase, notebookId: Long, position: Int, template: PageTemplate,
         docId: Long? = null, docPage: Int = 0, height: Float = PageGeometry.HEIGHT,
+        style: BackgroundStyle = BackgroundStyle(),
     ): Long {
         val now = System.currentTimeMillis()
         return db.insertOrThrow("pages", null, ContentValues().apply {
@@ -476,6 +518,9 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             put("doc_page", docPage)
             put("width", PageGeometry.WIDTH)
             put("height", height)
+            put("bg_spacing", style.spacing)
+            put("bg_line_width", style.lineWidth)
+            put("bg_shade", style.shade)
         })
     }
 

@@ -31,6 +31,6 @@ object PageComposer {
                 PdfStore.render(c, it, page.docPage, (rect.width() * pxPerUnit).roundToInt(), (rect.height() * pxPerUnit).roundToInt())
             }
         } else null
-        PageRenderer.drawPage(canvas, page.template, strokes, bmp, rect, page.width, page.height)
+        PageRenderer.drawPage(canvas, page.template, strokes, bmp, rect, page.width, page.height, page.style)
     }
 }

@@ -21,6 +21,38 @@ object PageGeometry {
         if (viewW <= 0 || viewH <= 0) HEIGHT else (WIDTH * viewH / viewW).coerceIn(WIDTH * 0.4f, WIDTH * 3f)
 }
 
+/**
+ * How a page's lines, grid or dots look. Spacing and width are in page units (the page is 1404
+ * units wide; on the Air 4C screen one unit ≈ [MM_PER_UNIT] mm).
+ */
+data class BackgroundStyle(
+    /** Distance between lines, grid lines or dots. */
+    val spacing: Float = DEFAULT_SPACING,
+    /** Line thickness; dots are drawn a little larger (see [dotRadius]). */
+    val lineWidth: Float = DEFAULT_LINE_WIDTH,
+    /** Grey level of the lines, 0 (black) … 255 (white). */
+    val shade: Int = SHADE_MEDIUM,
+) {
+    val dotRadius: Float get() = lineWidth * 1.75f
+    /** Dots are small, so they're drawn a little darker than lines to stay visible. */
+    val dotShade: Int get() = (shade - 0x28).coerceAtLeast(0)
+
+    companion object {
+        const val DEFAULT_SPACING = 62f
+        const val DEFAULT_LINE_WIDTH = 1.5f
+        const val SHADE_LIGHT = 0xD4
+        const val SHADE_MEDIUM = 0xB8
+        const val SHADE_DARK = 0x8C
+        const val SHADE_BLACK = 0x50
+        /** Air 4C portrait screen is ~157 mm wide and pages are 1404 units wide. */
+        const val MM_PER_UNIT = 157f / 1404f
+        val MIN_SPACING = 3f / MM_PER_UNIT
+        val MAX_SPACING = 20f / MM_PER_UNIT
+        const val MIN_LINE_WIDTH = 0.5f
+        const val MAX_LINE_WIDTH = 6f
+    }
+}
+
 enum class PageTemplate(val id: Int, val label: String) {
     BLANK(0, "Blank"),
     LINED(1, "Lined"),
@@ -91,6 +123,8 @@ data class Page(
     /** Page size in page units (width is always [PageGeometry.WIDTH]). */
     val width: Float = PageGeometry.WIDTH,
     val height: Float = PageGeometry.HEIGHT,
+    /** Spacing, thickness and shade of the template's lines / grid / dots. */
+    val style: BackgroundStyle = BackgroundStyle(),
 )
 
 /** A clickable area on an imported PDF page, in 0..1 coordinates of the page (top-left origin). */

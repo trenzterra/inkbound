@@ -394,9 +394,11 @@ internal class PdfInkPainter {
 
     fun drawTemplate(cs: PDPageContentStream, page: Page) {
         val w = page.width; val h = page.height
-        val sp = PageRenderer.SPACING
-        val grey = Color.rgb(0xB8, 0xB8, 0xB8)
-        cs.setLineWidth(1.5f)
+        val st = page.style
+        val sp = st.spacing.coerceAtLeast(4f)
+        val grey = Color.rgb(st.shade, st.shade, st.shade)
+        cs.setLineWidth(st.lineWidth)
+        alpha(cs, 0xFF)
         when (page.template) {
             PageTemplate.BLANK -> return
             PageTemplate.LINED -> {
@@ -404,7 +406,7 @@ internal class PdfInkPainter {
                 var y = sp * 2
                 while (y < h - sp / 2) { cs.moveTo(0f, y); cs.lineTo(w, y); y += sp }
                 cs.stroke()
-                color(cs, Color.rgb(0xE0, 0x9A, 0x9A))
+                color(cs, PageRenderer.MARGIN_COLOR)
                 cs.moveTo(sp * 1.8f, 0f); cs.lineTo(sp * 1.8f, h); cs.stroke()
             }
             PageTemplate.GRID -> {
@@ -414,8 +416,8 @@ internal class PdfInkPainter {
                 cs.stroke()
             }
             PageTemplate.DOTS -> {
-                color(cs, Color.rgb(0x90, 0x90, 0x90))
-                cs.setLineCapStyle(1); cs.setLineWidth(5.2f)
+                color(cs, Color.rgb(st.dotShade, st.dotShade, st.dotShade))
+                cs.setLineCapStyle(1); cs.setLineWidth(st.dotRadius * 2f)
                 var y = sp
                 while (y < h) { var x = sp; while (x < w) { cs.moveTo(x, y); cs.lineTo(x + 0.01f, y); x += sp }; y += sp }
                 cs.stroke()
