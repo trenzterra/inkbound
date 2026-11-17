@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderThumb(nb: Notebook): Bitmap? {
         val page = db.listPages(nb.id).firstOrNull() ?: return null
         val w = 300
-        val h = (w * PageGeometry.HEIGHT / PageGeometry.WIDTH).toInt()
+        val h = (w * page.height / page.width).toInt()
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val scale = w / PageGeometry.WIDTH

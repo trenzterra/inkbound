@@ -121,6 +121,7 @@ class SubNotebookTest {
             assertEquals(1, upgraded.loadStrokes(upgraded.listPages(nb.id).single().id).size)
             assertEquals(nb.createdAt, nb.datedAt)               // v3: date starts as creation date
             assertNull(upgraded.listPages(nb.id).single().docId) // v3: ordinary page
+            assertEquals(1872f, upgraded.listPages(nb.id).single().height) // v4: old pages stay 3:4
             val child = upgraded.createNotebook("New topic", PageTemplate.LINED, nb.id)
             assertEquals(listOf(child), upgraded.listChildren(nb.id).map { it.id })
             upgraded.deleteNotebook(nb.id)

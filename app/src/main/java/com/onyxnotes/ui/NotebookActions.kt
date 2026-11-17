@@ -15,6 +15,7 @@ import com.onyxnotes.data.DbWriter
 import com.onyxnotes.data.Notebook
 import com.onyxnotes.data.NotebookSort
 import com.onyxnotes.data.NotesDatabase
+import com.onyxnotes.data.PageSizes
 import com.onyxnotes.data.PageTemplate
 import com.onyxnotes.export.PdfExporter
 import com.onyxnotes.pdf.PdfStore
@@ -74,12 +75,7 @@ class NotebookActions(
     private val exportPdf = activity.registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val nb = pendingExport ?: return@registerForActivityResult
         uri ?: return@registerForActivityResult
-        activity.lifecycleScope.launch {
-            val r = withContext(Dispatchers.IO) {
-                runCatching { activity.contentResolver.openOutputStream(uri)!!.use { PdfExporter.writeNotebook(activity, nb, it) } }
-            }
-            toast(if (r.isSuccess) "Exported “${nb.title}”" else "Export failed: ${r.exceptionOrNull()?.message}")
-        }
+        exportWithProgress(activity, nb, uri) { onChanged() }
     }
 
     /** Tap on a notebook: show its sub-notebook list if it has any, otherwise go straight to writing. */
@@ -148,7 +144,7 @@ class NotebookActions(
             .setPositiveButton("Create") { _, _ ->
                 val title = input.text.toString().trim().ifEmpty { "Untitled" }
                 activity.lifecycleScope.launch {
-                    val id = DbWriter.read { db.createNotebook(title, PageTemplate.entries[chosen], parent?.id) }
+                    val id = DbWriter.read { db.createNotebook(title, PageTemplate.entries[chosen], parent?.id, PageSizes.newPageHeight(activity)) }
                     onChanged()
                     if (openAfter) openPages(id)
                 }
@@ -201,6 +197,35 @@ class NotebookActions(
     private fun toast(s: String) = Toast.makeText(activity, s, Toast.LENGTH_LONG).show()
 
     companion object {
+        /** Exports [nb] (with sub-notebooks) to [uri], showing page-by-page progress. */
+        fun exportWithProgress(activity: AppCompatActivity, nb: Notebook, uri: android.net.Uri, done: () -> Unit = {}) {
+            val dialog = AlertDialog.Builder(activity).setMessage("Exporting “${nb.title}”…").setCancelable(false).show()
+            activity.lifecycleScope.launch {
+                val r = withContext(Dispatchers.IO) {
+                    runCatching {
+                        var last = 0L
+                        activity.contentResolver.openOutputStream(uri)!!.use { out ->
+                            PdfExporter.writeNotebook(activity, nb, out) { page, total ->
+                                val now = System.currentTimeMillis()
+                                if (now - last > 700 || page == total) { // e-ink: don't redraw too often
+                                    last = now
+                                    activity.runOnUiThread { dialog.setMessage("Exporting page $page of $total…") }
+                                }
+                            }
+                        }
+                    }
+                }
+                dialog.dismiss()
+                r.onSuccess { Toast.makeText(activity, "Exported “${nb.title}”", Toast.LENGTH_LONG).show() }
+                r.onFailure { e ->
+                    AlertDialog.Builder(activity).setTitle("Export failed")
+                        .setMessage(if (e is OutOfMemoryError) "The device ran out of memory." else (e.message ?: e.javaClass.simpleName))
+                        .setPositiveButton("OK", null).show()
+                }
+                done()
+            }
+        }
+
         fun sortFor(c: Context, prefKey: String, default: NotebookSort): NotebookSort =
             c.getSharedPreferences("lists", Context.MODE_PRIVATE).getString(prefKey, null)
                 ?.let { runCatching { NotebookSort.valueOf(it) }.getOrNull() } ?: default

@@ -159,7 +159,7 @@ class PdfAndDatesTest {
             mapOf(0 to listOf(PdfLink(0.1f, 0.1f, 0.3f, 0.15f, 2, null), PdfLink(0.5f, 0.5f, 0.9f, 0.6f, null, "https://x.org"))),
             listOf(OutlineEntry(0, "Intro", 0), OutlineEntry(0, "Results", 2)),
         )
-        return db.createNotebookFromDocument("Lecture", parent, docId, 3) to uuid
+        return db.createNotebookFromDocument("Lecture", parent, docId, listOf(595f to 842f, 595f to 842f, 842f to 595f)) to uuid
     }
 
     @Test fun pdfNotebookPagesPointAtPdfPages() {

@@ -25,6 +25,7 @@ import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.data.OutlineEntry
 import com.onyxnotes.data.Page
 import com.onyxnotes.data.PdfLink
+import com.onyxnotes.data.PageSizes
 import com.onyxnotes.data.PageTemplate
 import com.onyxnotes.data.PenType
 import com.onyxnotes.data.Stroke
@@ -81,14 +82,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private val exportPdf = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         uri ?: return@registerForActivityResult
-        lifecycleScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    contentResolver.openOutputStream(uri)!!.use { PdfExporter.writeNotebook(this@NotebookActivity, notebook, it) }
-                }
-            }
-            toast(if (ok.isSuccess) "PDF exported" else "Export failed: ${ok.exceptionOrNull()?.message}")
-        }
+        b.canvas.setInputPaused(true)
+        NotebookActions.exportWithProgress(this, notebook, uri) { b.canvas.setInputPaused(false) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -107,6 +102,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             ?: getPreferences(MODE_PRIVATE).getInt("last_page_$id", 0)
 
         b.canvas.listener = this
+        applyToolbarPosition(toolbarPosition())
         wireToolbar()
         applyPen()
         loadPages(pageIndex)
@@ -163,7 +159,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.redo.setOnClickListener { doRedo() }
         b.prev.setOnClickListener { goTo(pageIndex - 1) }
         b.next.setOnClickListener { if (pageIndex == pages.lastIndex) addPage(pageIndex + 1) else goTo(pageIndex + 1) }
-        b.pageLabel.setOnClickListener { jumpDialog() }
+        b.pageLabel.setOnClickListener { pagePicker() }
         b.addPage.setOnClickListener { addPage(pageIndex + 1) }
         b.more.setOnClickListener { moreMenu(it) }
         b.linkBack.setOnClickListener { linkHistory.removeLastOrNull()?.let { goTo(it) }; updateNav() }
@@ -206,7 +202,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             .setPositiveButton("Create & open") { _, _ ->
                 val t = input.text.toString().trim().ifEmpty { "Untitled" }
                 lifecycleScope.launch {
-                    val id = DbWriter.read { db.createNotebook(t, pages.getOrNull(pageIndex)?.template ?: notebook.template, notebook.id) }
+                    val id = DbWriter.read { db.createNotebook(t, pages.getOrNull(pageIndex)?.template ?: notebook.template, notebook.id, PageSizes.newPageHeight(this@NotebookActivity)) }
                     startActivity(intent(this@NotebookActivity, id))
                 }
             }
@@ -229,7 +225,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         lifecycleScope.launch {
             pages = DbWriter.read { db.listPages(notebook.id) }
             if (pages.isEmpty()) {
-                DbWriter.read { db.insertPage(notebook.id, 0, notebook.template) }
+                DbWriter.read { db.insertPage(notebook.id, 0, notebook.template, PageSizes.newPageHeight(this@NotebookActivity)) }
                 pages = DbWriter.read { db.listPages(notebook.id) }
             }
             showPage(targetIndex.coerceIn(0, pages.lastIndex))
@@ -249,7 +245,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             val bmp = if (rect != null && uuid != null) renderPdf(uuid, page.docPage, rect) else null
             if (pages.getOrNull(pageIndex)?.id != page.id) return@launch
             pdfRect = rect; pdfUuid = uuid; pdfLinks = links
-            b.canvas.showPage(page.id, page.template, strokes, bmp, rect)
+            b.canvas.showPage(page.id, page.template, strokes, bmp, rect, page.width, page.height)
             updateNav()
             updateToc(page)
             prefetch(index + 1)
@@ -272,6 +268,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             renderPdf(uuid, page.docPage, rect)
         }
     }
+
+    override fun onViewportChanged(w: Int, h: Int) = PageSizes.rememberViewport(this, w, h)
 
     override fun onPageScaleChanged(pxPerUnit: Float) {
         val rect = pdfRect ?: return
@@ -360,7 +358,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private fun addPage(position: Int) {
         val template = pages.getOrNull(pageIndex)?.template ?: notebook.template
         lifecycleScope.launch {
-            DbWriter.read { db.insertPage(notebook.id, position, template) }
+            DbWriter.read { db.insertPage(notebook.id, position, template, PageSizes.newPageHeight(this@NotebookActivity)) }
             pages = DbWriter.read { db.listPages(notebook.id) }
             showPage(position.coerceIn(0, pages.lastIndex))
         }
@@ -510,11 +508,91 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         })
     }
 
-    private fun jumpDialog() {
-        val labels = Array(pages.size) { "Page ${it + 1}" }
-        show(AlertDialog.Builder(this).setTitle("Go to page")
-            .setSingleChoiceItems(labels, pageIndex) { d, which -> d.dismiss(); goTo(which) }
-            .create())
+    private fun pagePicker() {
+        show(PagePickerDialog(this, pages, pageIndex) { goTo(it) })
+    }
+
+    // ------------------------------------------------------------------ toolbar position
+
+    private enum class ToolbarPosition(val label: String) { TOP("Top"), LEFT("Left side"), RIGHT("Right side") }
+
+    private fun toolbarPosition() = runCatching {
+        ToolbarPosition.valueOf(getSharedPreferences("editor", MODE_PRIVATE).getString("toolbar", null)!!)
+    }.getOrDefault(ToolbarPosition.TOP)
+
+    /** Moves the pens & tools strip to the top, or into a column on the left or right. */
+    private fun applyToolbarPosition(pos: ToolbarPosition) {
+        val tools = b.tools
+        (tools.parent as? android.view.ViewGroup)?.removeView(tools)
+        val side = pos != ToolbarPosition.TOP
+        tools.orientation = if (side) android.widget.LinearLayout.VERTICAL else android.widget.LinearLayout.HORIZONTAL
+        tools.setPadding(dp(if (side) 4 else 8), dp(2), dp(if (side) 4 else 8), dp(4))
+        // Divider and spacing follow the strip's direction.
+        b.toolDivider.layoutParams = android.widget.LinearLayout.LayoutParams(
+            if (side) dp(40) else dp(1), if (side) dp(1) else dp(40)
+        ).apply {
+            if (side) { topMargin = dp(6); bottomMargin = dp(8); gravity = android.view.Gravity.CENTER_HORIZONTAL }
+            else { marginStart = dp(4); marginEnd = dp(10) }
+        }
+        for (v in listOf(b.penBallpoint, b.penFountain, b.penPencil, b.penBrush, b.penMarker, b.eraser)) {
+            (v.layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
+                marginEnd = if (side) 0 else dp(4); bottomMargin = if (side) dp(4) else 0
+            }
+        }
+        (b.width.layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
+            marginStart = if (side) 0 else dp(4); topMargin = if (side) dp(4) else 0
+        }
+        b.lowLatencyBadge.maxWidth = if (side) dp(70) else Int.MAX_VALUE
+        b.lowLatencyBadge.textSize = if (side) 10f else 13f
+        val lp = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        when (pos) {
+            ToolbarPosition.TOP -> b.topDock.addView(tools, lp)
+            ToolbarPosition.LEFT -> b.leftDock.addView(tools, lp)
+            ToolbarPosition.RIGHT -> b.rightDock.addView(tools, lp)
+        }
+        b.topDock.visibility = if (pos == ToolbarPosition.TOP) View.VISIBLE else View.GONE
+        b.leftDock.visibility = if (pos == ToolbarPosition.LEFT) View.VISIBLE else View.GONE
+        b.leftRule.visibility = b.leftDock.visibility
+        b.rightDock.visibility = if (pos == ToolbarPosition.RIGHT) View.VISIBLE else View.GONE
+        b.rightRule.visibility = b.rightDock.visibility
+    }
+
+    private fun toolbarDialog() {
+        val options = ToolbarPosition.entries
+        show(AlertDialog.Builder(this).setTitle("Pens & tools toolbar")
+            .setSingleChoiceItems(options.map { it.label }.toTypedArray(), options.indexOf(toolbarPosition())) { d, w ->
+                getSharedPreferences("editor", MODE_PRIVATE).edit().putString("toolbar", options[w].name).apply()
+                applyToolbarPosition(options[w])
+                d.dismiss()
+            }.create())
+    }
+
+    // ------------------------------------------------------------------ page shape
+
+    /**
+     * Gives this notebook's handwritten pages the shape of the screen (no side margins). PDF pages
+     * keep the PDF's shape; a page keeps its size if shortening it would cut off writing.
+     */
+    private fun fitPagesToScreen() {
+        val target = PageSizes.newPageHeight(this)
+        lifecycleScope.launch {
+            var changed = 0; var kept = 0
+            DbWriter.read {
+                for (p in db.listPages(notebook.id)) {
+                    if (p.docId != null || kotlin.math.abs(p.height - target) < 0.5f) continue
+                    val lowest = db.loadStrokes(p.id).maxOfOrNull { it.bounds.bottom - it.width * 1.5f } ?: 0f
+                    if (lowest > target) { kept++; continue }
+                    db.setPageHeight(p.id, target); changed++
+                }
+            }
+            pages = DbWriter.read { db.listPages(notebook.id) }
+            showPage(pageIndex.coerceIn(0, pages.lastIndex))
+            toast(when {
+                changed == 0 && kept == 0 -> "All pages already fit the screen"
+                kept == 0 -> "$changed page(s) now fit the screen"
+                else -> "$changed page(s) now fit the screen; $kept kept their size so no writing is cut off"
+            })
+        }
     }
 
     private fun templateDialog() {
@@ -564,6 +642,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             menu.add(0, 7, 0, "Rename notebook…")
             menu.add(0, 8, 0, "New sub-notebook…")
             menu.add(0, 9, 0, "Change notebook date…")
+            menu.add(0, 10, 0, "Go to page…")
+            menu.add(0, 11, 0, "Toolbar position (top / side)…")
+            menu.add(0, 12, 0, "Fit pages to screen")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> addPage(pageIndex)
@@ -575,6 +656,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     7 -> renameDialog()
                     8 -> newSubNotebookDialog()
                     9 -> dateDialog()
+                    10 -> pagePicker()
+                    11 -> toolbarDialog()
+                    12 -> fitPagesToScreen()
                 }
                 true
             }

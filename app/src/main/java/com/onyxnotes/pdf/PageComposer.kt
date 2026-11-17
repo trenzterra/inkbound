@@ -16,7 +16,7 @@ object PageComposer {
     fun pdfRect(c: Context, page: Page): RectF? {
         val doc = page.docId ?: return null
         val (w, h) = NotesDatabase.get(c).docPageSize(doc, page.docPage) ?: return null
-        return PdfStore.placement(w, h)
+        return PdfStore.placement(w, h, page.width, page.height)
     }
 
     /**
@@ -31,6 +31,6 @@ object PageComposer {
                 PdfStore.render(c, it, page.docPage, (rect.width() * pxPerUnit).roundToInt(), (rect.height() * pxPerUnit).roundToInt())
             }
         } else null
-        PageRenderer.drawPage(canvas, page.template, strokes, bmp, rect)
+        PageRenderer.drawPage(canvas, page.template, strokes, bmp, rect, page.width, page.height)
     }
 }

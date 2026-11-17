@@ -24,8 +24,8 @@ object StrokeRenderer {
     }
     private val path = Path()
 
-    /** Pressure → width factor per pen. */
-    private fun widthFactor(pen: PenType, p: Float): Float = when (pen) {
+    /** Pressure → width factor per pen (shared with PDF export so both look the same). */
+    fun widthFactor(pen: PenType, p: Float): Float = when (pen) {
         PenType.BALLPOINT -> 0.85f + 0.3f * p
         PenType.FOUNTAIN -> 0.35f + 1.0f * p
         PenType.PENCIL -> 0.6f + 0.6f * p
@@ -112,10 +112,8 @@ object PageRenderer {
 
     const val SPACING = 62f
 
-    fun drawBackground(canvas: Canvas, template: PageTemplate) {
+    fun drawBackground(canvas: Canvas, template: PageTemplate, w: Float = PageGeometry.WIDTH, h: Float = PageGeometry.HEIGHT) {
         canvas.drawColor(Color.WHITE)
-        val w = PageGeometry.WIDTH
-        val h = PageGeometry.HEIGHT
         when (template) {
             PageTemplate.BLANK -> Unit
             PageTemplate.LINED -> {
@@ -152,8 +150,9 @@ object PageRenderer {
     fun drawPage(
         canvas: Canvas, template: PageTemplate, strokes: List<Stroke>,
         pdf: Bitmap? = null, pdfRect: RectF? = null,
+        pageW: Float = PageGeometry.WIDTH, pageH: Float = PageGeometry.HEIGHT,
     ) {
-        drawBackground(canvas, if (pdfRect != null) PageTemplate.BLANK else template)
+        drawBackground(canvas, if (pdfRect != null) PageTemplate.BLANK else template, pageW, pageH)
         if (pdfRect != null) {
             if (pdf != null) canvas.drawBitmap(pdf, null, pdfRect, bitmapPaint)
             canvas.drawRect(pdfRect, pdfBorder)

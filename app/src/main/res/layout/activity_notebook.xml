@@ -59,13 +59,16 @@
         <ImageView android:id="@+id/more" style="@style/IconButton" android:layout_marginEnd="0dp" android:src="@drawable/ic_more" android:contentDescription="More" />
     </LinearLayout>
 
-    <!-- Row 2: pens & tools -->
+    <!-- Pens & tools. This strip is moved into the left or right dock when the user chooses
+         a side toolbar (NotebookActivity.applyToolbarPosition). -->
     <HorizontalScrollView
+        android:id="@+id/topDock"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:scrollbars="none">
 
         <LinearLayout
+            android:id="@+id/tools"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
@@ -82,7 +85,7 @@
             <TextView android:id="@+id/penMarker" style="@style/PenButton" android:drawableTop="@drawable/ic_pen_marker" android:text="Highlight" />
             <TextView android:id="@+id/eraser" style="@style/PenButton" android:drawableTop="@drawable/ic_eraser" android:text="Eraser" />
 
-            <View android:layout_width="1dp" android:layout_height="40dp" android:layout_marginStart="4dp" android:layout_marginEnd="10dp" android:background="#999999" />
+            <View android:id="@+id/toolDivider" android:layout_width="1dp" android:layout_height="40dp" android:layout_marginStart="4dp" android:layout_marginEnd="10dp" android:background="#999999" />
 
             <!-- Current colour (tap to change) -->
             <FrameLayout
@@ -99,7 +102,7 @@
             <!-- Current thickness, drawn as a stroke sample (tap to change) -->
             <ImageView
                 android:id="@+id/width"
-                android:layout_width="86dp"
+                android:layout_width="70dp"
                 android:layout_height="62dp"
                 android:layout_marginStart="4dp"
                 android:background="@drawable/tool_bg_flat"
@@ -120,9 +123,34 @@
 
     <View android:layout_width="match_parent" android:layout_height="2dp" android:background="@color/rule" />
 
-    <com.onyxnotes.ink.InkCanvasView
-        android:id="@+id/canvas"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+        <ScrollView
+            android:id="@+id/leftDock"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:paddingTop="4dp"
+            android:scrollbars="none"
+            android:visibility="gone" />
+        <View android:id="@+id/leftRule" android:layout_width="2dp" android:layout_height="match_parent" android:background="@color/rule" android:visibility="gone" />
+
+        <com.onyxnotes.ink.InkCanvasView
+            android:id="@+id/canvas"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1" />
+
+        <View android:id="@+id/rightRule" android:layout_width="2dp" android:layout_height="match_parent" android:background="@color/rule" android:visibility="gone" />
+        <ScrollView
+            android:id="@+id/rightDock"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:paddingTop="4dp"
+            android:scrollbars="none"
+            android:visibility="gone" />
+    </LinearLayout>
 </LinearLayout>

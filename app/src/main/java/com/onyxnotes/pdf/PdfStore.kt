@@ -44,14 +44,15 @@ object PdfStore {
     // ------------------------------------------------------------------ placement
 
     /**
-     * Where a PDF page of [w] x [h] points sits on a notebook page (page units): scaled to fit and
-     * centred, keeping its aspect ratio.
+     * Where a PDF page of [w] x [h] points sits on a notebook page of [pageW] x [pageH] units:
+     * scaled to fit and centred, keeping its aspect ratio. Pages imported since pages have their own
+     * size are shaped like their PDF page, so this fills the page exactly.
      */
-    fun placement(w: Float, h: Float): RectF {
-        val s = min(PageGeometry.WIDTH / w, PageGeometry.HEIGHT / h)
+    fun placement(w: Float, h: Float, pageW: Float = PageGeometry.WIDTH, pageH: Float = PageGeometry.HEIGHT): RectF {
+        val s = min(pageW / w, pageH / h)
         val pw = w * s; val ph = h * s
-        val left = (PageGeometry.WIDTH - pw) / 2f
-        val top = (PageGeometry.HEIGHT - ph) / 2f
+        val left = (pageW - pw) / 2f
+        val top = (pageH - ph) / 2f
         return RectF(left, top, left + pw, top + ph)
     }
 
@@ -130,7 +131,7 @@ object PdfStore {
 
             val db = NotesDatabase.get(c)
             val docId = db.insertDocument(uuid, title, sizes, links, outline)
-            val nbId = db.createNotebookFromDocument(title, parentId, docId, sizes.size)
+            val nbId = db.createNotebookFromDocument(title, parentId, docId, sizes)
             return ImportResult(nbId, sizes.size, links.values.sumOf { it.size }, outline.size)
         } catch (t: Throwable) {
             file.delete()

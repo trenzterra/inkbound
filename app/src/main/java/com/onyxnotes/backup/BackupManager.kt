@@ -288,10 +288,13 @@ object BackupManager {
     private fun copyPages(
         backup: SQLiteDatabase, db: SQLiteDatabase, backupNotebookId: Long, newNotebookId: Long, docIds: Map<Long, Long>,
     ) {
-        val hasDocs = "doc_id" in columns(backup, "pages")
+        val pageCols = columns(backup, "pages")
+        val hasDocs = "doc_id" in pageCols
+        val hasSize = "height" in pageCols
         backup.rawQuery(
             "SELECT id, uuid, position, template, created_at, updated_at, " +
-                (if (hasDocs) "doc_id, doc_page" else "NULL, 0") + " FROM pages WHERE notebook_id=?",
+                (if (hasDocs) "doc_id, doc_page, " else "NULL, 0, ") +
+                (if (hasSize) "width, height" else "1404, 1872") + " FROM pages WHERE notebook_id=?",
             arrayOf(backupNotebookId.toString())
         ).use { pc ->
             while (pc.moveToNext()) {
@@ -308,6 +311,8 @@ object BackupManager {
                     val doc = if (pc.isNull(6)) null else docIds[pc.getLong(6)]
                     if (doc != null) put("doc_id", doc) else putNull("doc_id")
                     put("doc_page", pc.getInt(7))
+                    put("width", pc.getDouble(8))
+                    put("height", pc.getDouble(9))
                 })
                 backup.rawQuery(
                     "SELECT pen, color, width, points, created_at FROM strokes WHERE page_id=?",

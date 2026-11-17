@@ -18,7 +18,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 3
+        const val DB_VERSION = 4
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
@@ -79,7 +79,9 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 doc_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
-                doc_page INTEGER NOT NULL DEFAULT 0)""",
+                doc_page INTEGER NOT NULL DEFAULT 0,
+                width REAL NOT NULL DEFAULT 1404,
+                height REAL NOT NULL DEFAULT 1872)""",
             "CREATE INDEX idx_pages_notebook ON pages(notebook_id, position)",
             """CREATE TABLE strokes (
                 id INTEGER PRIMARY KEY,
@@ -120,6 +122,11 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             DOCUMENT_SCHEMA.forEach(db::execSQL)
             db.execSQL("ALTER TABLE pages ADD COLUMN doc_id INTEGER REFERENCES documents(id) ON DELETE SET NULL")
             db.execSQL("ALTER TABLE pages ADD COLUMN doc_page INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 4) {
+            // v4: pages have their own size. Existing pages keep the original 3:4 shape.
+            db.execSQL("ALTER TABLE pages ADD COLUMN width REAL NOT NULL DEFAULT 1404")
+            db.execSQL("ALTER TABLE pages ADD COLUMN height REAL NOT NULL DEFAULT 1872")
         }
     }
 
@@ -176,12 +183,14 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         return out
     }
 
-    fun createNotebook(title: String, template: PageTemplate, parentId: Long? = null): Long {
+    fun createNotebook(
+        title: String, template: PageTemplate, parentId: Long? = null, pageHeight: Float = PageGeometry.HEIGHT,
+    ): Long {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val id = insertNotebookRow(db, title, template, parentId)
-            insertPageRow(db, id, 0, template)
+            insertPageRow(db, id, 0, template, height = pageHeight)
             db.setTransactionSuccessful()
             return id
         } finally {
@@ -189,13 +198,18 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         }
     }
 
-    /** A notebook whose pages are the pages of an imported PDF, one notebook page per PDF page. */
-    fun createNotebookFromDocument(title: String, parentId: Long?, docId: Long, pageCount: Int): Long {
+    /**
+     * A notebook whose pages are the pages of an imported PDF, one notebook page per PDF page,
+     * each shaped like its PDF page ([sizes] in points).
+     */
+    fun createNotebookFromDocument(title: String, parentId: Long?, docId: Long, sizes: List<Pair<Float, Float>>): Long {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val id = insertNotebookRow(db, title, PageTemplate.BLANK, parentId)
-            for (i in 0 until pageCount) insertPageRow(db, id, i, PageTemplate.BLANK, docId, i)
+            sizes.forEachIndexed { i, (w, h) ->
+                insertPageRow(db, id, i, PageTemplate.BLANK, docId, i, height = PageGeometry.WIDTH * h / w)
+            }
             db.setTransactionSuccessful()
             return id
         } finally {
@@ -348,13 +362,13 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     fun listPages(notebookId: Long): List<Page> {
         val out = ArrayList<Page>()
         readableDatabase.rawQuery(
-            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page FROM pages WHERE notebook_id=? ORDER BY position",
+            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page, width, height FROM pages WHERE notebook_id=? ORDER BY position",
             arrayOf(notebookId.toString())
         ).use { c ->
             while (c.moveToNext()) {
                 out += Page(
                     c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3), PageTemplate.fromId(c.getInt(4)),
-                    if (c.isNull(5)) null else c.getLong(5), c.getInt(6)
+                    if (c.isNull(5)) null else c.getLong(5), c.getInt(6), c.getFloat(7), c.getFloat(8)
                 )
             }
         }
@@ -362,7 +376,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     }
 
     /** Inserts a new page at [position] (0-based), shifting later pages down. */
-    fun insertPage(notebookId: Long, position: Int, template: PageTemplate): Long {
+    fun insertPage(notebookId: Long, position: Int, template: PageTemplate, height: Float = PageGeometry.HEIGHT): Long {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -370,7 +384,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 "UPDATE pages SET position = position + 1 WHERE notebook_id=? AND position>=?",
                 arrayOf<Any>(notebookId, position)
             )
-            val id = insertPageRow(db, notebookId, position, template)
+            val id = insertPageRow(db, notebookId, position, template, height = height)
             touchNotebookIn(db, notebookId)
             db.setTransactionSuccessful()
             return id
@@ -395,6 +409,14 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         }
     }
 
+    /** Changes a page's height (page units); the caller makes sure no ink would be cut off. */
+    fun setPageHeight(pageId: Long, height: Float) {
+        writableDatabase.update("pages", ContentValues().apply {
+            put("height", height)
+            put("updated_at", System.currentTimeMillis())
+        }, "id=?", arrayOf(pageId.toString()))
+    }
+
     fun setPageTemplate(pageId: Long, template: PageTemplate) {
         writableDatabase.update("pages", ContentValues().apply {
             put("template", template.id)
@@ -404,7 +426,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     private fun insertPageRow(
         db: SQLiteDatabase, notebookId: Long, position: Int, template: PageTemplate,
-        docId: Long? = null, docPage: Int = 0,
+        docId: Long? = null, docPage: Int = 0, height: Float = PageGeometry.HEIGHT,
     ): Long {
         val now = System.currentTimeMillis()
         return db.insertOrThrow("pages", null, ContentValues().apply {
@@ -416,6 +438,8 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             put("updated_at", now)
             if (docId != null) put("doc_id", docId) else putNull("doc_id")
             put("doc_page", docPage)
+            put("width", PageGeometry.WIDTH)
+            put("height", height)
         })
     }
 

@@ -40,6 +40,8 @@ class InkCanvasView @JvmOverloads constructor(
         fun onTap(pageX: Float, pageY: Float): Boolean = false
         /** The on-screen size of the page changed; [pxPerUnit] = device pixels per page unit. */
         fun onPageScaleChanged(pxPerUnit: Float) {}
+        /** The writing area is now [w] x [h] pixels. */
+        fun onViewportChanged(w: Int, h: Int) {}
     }
 
     var listener: Listener? = null
@@ -48,6 +50,8 @@ class InkCanvasView @JvmOverloads constructor(
     private var pageId: Long = -1
     private var template = PageTemplate.BLANK
     private val strokes = ArrayList<Stroke>()
+    private var pageW = PageGeometry.WIDTH
+    private var pageH = PageGeometry.HEIGHT
     private var pdfBitmap: android.graphics.Bitmap? = null
     private var pdfRect: RectF? = null
 
@@ -86,6 +90,13 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
+        listener?.onViewportChanged(width, height)
+        relayout()
+        refreshSurface()
+    }
+
+    /** Fits the current page into the view and tells the pen engine where the page now is. */
+    private fun relayout() {
         val oldScale = scale
         layoutPage(width, height)
         if (oldScale != scale) listener?.onPageScaleChanged(scale)
@@ -96,7 +107,6 @@ class InkCanvasView @JvmOverloads constructor(
             it.setEraserTool(eraserTool)
             it.setPaused(paused)
         }
-        refreshSurface()
     }
 
     override fun surfaceDestroyed(h: SurfaceHolder) {
@@ -113,9 +123,9 @@ class InkCanvasView @JvmOverloads constructor(
 
     private fun layoutPage(w: Int, h: Int) {
         val margin = 0f
-        scale = min((w - margin * 2) / PageGeometry.WIDTH, (h - margin * 2) / PageGeometry.HEIGHT)
-        val pw = PageGeometry.WIDTH * scale
-        val ph = PageGeometry.HEIGHT * scale
+        scale = min((w - margin * 2) / pageW, (h - margin * 2) / pageH)
+        val pw = pageW * scale
+        val ph = pageH * scale
         val left = ((w - pw) / 2f).toInt().toFloat()
         val top = ((h - ph) / 2f).toInt().toFloat()
         pageRect.set(left, top, left + pw, top + ph)
@@ -141,7 +151,11 @@ class InkCanvasView @JvmOverloads constructor(
     fun showPage(
         pageId: Long, template: PageTemplate, pageStrokes: List<Stroke>,
         pdf: android.graphics.Bitmap? = null, pdfArea: RectF? = null,
+        width: Float = PageGeometry.WIDTH, height: Float = PageGeometry.HEIGHT,
     ) {
+        val sizeChanged = width != pageW || height != pageH
+        pageW = width; pageH = height
+        if (sizeChanged && this.width > 0 && this.height > 0) relayout()
         this.pageId = pageId
         this.template = template
         this.pdfBitmap = pdf
@@ -211,8 +225,8 @@ class InkCanvasView @JvmOverloads constructor(
         c.drawColor(marginColor)
         c.save()
         c.concat(pageToView)
-        c.clipRect(0f, 0f, PageGeometry.WIDTH, PageGeometry.HEIGHT)
-        PageRenderer.drawPage(c, template, strokes, pdfBitmap, pdfRect)
+        c.clipRect(0f, 0f, pageW, pageH)
+        PageRenderer.drawPage(c, template, strokes, pdfBitmap, pdfRect, pageW, pageH)
         c.restore()
     }
 
@@ -220,7 +234,7 @@ class InkCanvasView @JvmOverloads constructor(
         val bmp = content ?: return
         val c = Canvas(bmp)
         c.concat(pageToView)
-        c.clipRect(0f, 0f, PageGeometry.WIDTH, PageGeometry.HEIGHT)
+        c.clipRect(0f, 0f, pageW, pageH)
         StrokeRenderer.draw(c, s)
     }
 
@@ -331,8 +345,8 @@ class InkCanvasView @JvmOverloads constructor(
         while (i < out.size) {
             xy[0] = out[i]; xy[1] = out[i + 1]
             viewToPage.mapPoints(xy)
-            out[i] = xy[0].coerceIn(0f, PageGeometry.WIDTH)
-            out[i + 1] = xy[1].coerceIn(0f, PageGeometry.HEIGHT)
+            out[i] = xy[0].coerceIn(0f, pageW)
+            out[i + 1] = xy[1].coerceIn(0f, pageH)
             i += 3
         }
         return out

@@ -11,8 +11,14 @@ import java.util.concurrent.atomic.AtomicLong
  * (3:4), so on the device one page unit is roughly one physical pixel.
  */
 object PageGeometry {
+    /** Every page is this many units wide; one unit is roughly one Air 4C pixel. */
     const val WIDTH = 1404f
+    /** Height of pages made before pages took the screen's shape (3:4). */
     const val HEIGHT = 1872f
+
+    /** Height (page units) of a page with the same shape as a [viewW] x [viewH] writing area. */
+    fun heightFor(viewW: Int, viewH: Int): Float =
+        if (viewW <= 0 || viewH <= 0) HEIGHT else (WIDTH * viewH / viewW).coerceIn(WIDTH * 0.4f, WIDTH * 3f)
 }
 
 enum class PageTemplate(val id: Int, val label: String) {
@@ -82,6 +88,9 @@ data class Page(
     /** If set, this page shows page [docPage] of an imported PDF underneath the ink. */
     val docId: Long? = null,
     val docPage: Int = 0,
+    /** Page size in page units (width is always [PageGeometry.WIDTH]). */
+    val width: Float = PageGeometry.WIDTH,
+    val height: Float = PageGeometry.HEIGHT,
 )
 
 /** A clickable area on an imported PDF page, in 0..1 coordinates of the page (top-left origin). */

@@ -1,51 +1,75 @@
 package com.onyxnotes.export
 
 import android.content.Context
-import android.graphics.pdf.PdfDocument
+import android.graphics.Color
 import androidx.documentfile.provider.DocumentFile
 import com.onyxnotes.data.Notebook
 import com.onyxnotes.data.NotesDatabase
-import com.onyxnotes.data.PageGeometry
+import com.onyxnotes.data.Page
+import com.onyxnotes.data.PageTemplate
+import com.onyxnotes.data.PenType
+import com.onyxnotes.data.Stroke
+import com.onyxnotes.ink.PageRenderer
+import com.onyxnotes.ink.StrokeRenderer
 import com.onyxnotes.pdf.PageComposer
+import com.onyxnotes.pdf.PdfStore
+import com.tom_roush.harmony.awt.geom.AffineTransform
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.multipdf.LayerUtility
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
+import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDBorderStyleDictionary
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import com.tom_roush.pdfbox.util.Matrix
+import java.io.Closeable
 import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Exports notebooks as vector PDFs (strokes stay sharp at any zoom). Page size is 595 x 794 pt:
- * A4 width with the Air 4C's 3:4 aspect ratio.
+ * Exports notebooks as compact, fully vector PDFs:
+ *
+ *  * pages of an imported PDF are copied in **unchanged** (text stays real, selectable,
+ *    searchable text; the file is about the size of the original) with the handwriting on top;
+ *  * handwriting is written as vector paths (a few KB per page);
+ *  * the imported PDF's links and table of contents are re-created so they still work;
+ *  * pages are written to a temporary file as they go, so very long notebooks (hundreds of
+ *    pages) don't run out of memory.
+ *
+ * Pages are 595 pt wide (A4 width) and as tall as their shape requires.
  */
 object PdfExporter {
-    const val PDF_WIDTH = 595
-    val PDF_HEIGHT = (PDF_WIDTH * PageGeometry.HEIGHT / PageGeometry.WIDTH).toInt()
+    const val PDF_WIDTH = 595f
 
-    /**
-     * One PDF for [notebook]. With [includeSubNotebooks] its sub-notebooks follow its own pages,
-     * depth-first in list order, so a whole topic exports as a single document.
-     */
+    /** [progress] gets (pages done, total pages). */
     fun writeNotebook(
         context: Context, notebook: Notebook, out: OutputStream, includeSubNotebooks: Boolean = true,
+        progress: (Int, Int) -> Unit = { _, _ -> },
     ) {
         val db = NotesDatabase.get(context)
         val notebooks = if (includeSubNotebooks) db.subtree(notebook) else listOf(notebook)
-        val doc = PdfDocument()
-        try {
-            val s = PDF_WIDTH / PageGeometry.WIDTH
-            var number = 1
-            for (nb in notebooks) {
-                for (page in db.listPages(nb.id)) {
-                    val info = PdfDocument.PageInfo.Builder(PDF_WIDTH, PDF_HEIGHT, number++).create()
-                    val pdfPage = doc.startPage(info)
-                    val c = pdfPage.canvas
-                    c.scale(s, s)
-                    // PDF backgrounds are embedded as 2.5x images: sharp in print, reasonable file size.
-                    PageComposer.draw(context, c, page, db.loadStrokes(page.id), s * 2.5f)
-                    doc.finishPage(pdfPage)
+        val sections = notebooks.map { it to db.listPages(it.id) }
+        val total = sections.sumOf { it.second.size }
+        var done = 0
+        VectorPdfWriter(context).use { w ->
+            for ((nb, pages) in sections) {
+                w.startSection(nb.title)
+                for (page in pages) {
+                    w.addPage(page, db.loadStrokes(page.id))
+                    progress(++done, total)
                 }
             }
-            doc.writeTo(out)
-        } finally {
-            doc.close()
+            w.finish(out)
         }
     }
 
@@ -109,10 +133,271 @@ object PdfExporter {
         return candidate
     }
 
+    /**
+     * Matrix that draws a PDF page's own coordinate space ([llx], [lly], [w] x [h] crop box, with
+     * clockwise [rotation]) into the target box ([x0], [y0], [tw] x [th]) in bottom-up PDF
+     * coordinates — the same mapping as [PdfStore.normalise].
+     */
+    fun placementMatrix(
+        llx: Float, lly: Float, w: Float, h: Float, rotation: Int,
+        x0: Float, y0: Float, tw: Float, th: Float,
+    ): Matrix = when (((rotation % 360) + 360) % 360) {
+        90 -> Matrix(0f, -th / w, tw / h, 0f, x0 - tw * lly / h, y0 + th + th * llx / w)
+        180 -> Matrix(-tw / w, 0f, 0f, -th / h, x0 + tw + tw * llx / w, y0 + th + th * lly / h)
+        270 -> Matrix(0f, th / w, -tw / h, 0f, x0 + tw + tw * lly / h, y0 - th * llx / w)
+        else -> Matrix(tw / w, 0f, 0f, th / h, x0 - llx * tw / w, y0 - lly * th / h)
+    }
+
     private class NonClosing(private val inner: OutputStream) : OutputStream() {
         override fun write(b: Int) = inner.write(b)
         override fun write(b: ByteArray, off: Int, len: Int) = inner.write(b, off, len)
         override fun flush() = inner.flush()
         override fun close() = inner.flush()
+    }
+}
+
+/** Builds one export PDF, page by page, backed by temporary files rather than memory. */
+private class VectorPdfWriter(private val c: Context) : Closeable {
+    private val db = NotesDatabase.get(c)
+    private val out: PDDocument
+    private val layers: LayerUtility
+    private val sources = HashMap<Long, PDDocument?>()
+    private val alphaStates = HashMap<Int, PDExtendedGraphicsState>()
+
+    private class Placed(val outPage: PDPage, val page: Page, val pdfLeft: Float, val pdfTop: Float, val pdfW: Float, val pdfH: Float, val scale: Float, val heightPt: Float)
+    private val placed = ArrayList<Placed>()
+    /** (document, PDF page) → first exported page showing it; link and bookmark targets. */
+    private val outPageFor = HashMap<Pair<Long, Int>, PDPage>()
+
+    private class Section(val title: String, var first: PDPage? = null, val docs: LinkedHashSet<Long> = LinkedHashSet())
+    private val sections = ArrayList<Section>()
+
+    init {
+        PDFBoxResourceLoader.init(c.applicationContext)
+        out = PDDocument(MemoryUsageSetting.setupTempFileOnly())
+        layers = LayerUtility(out)
+    }
+
+    fun startSection(title: String) { sections += Section(title) }
+
+    fun addPage(page: Page, strokes: List<Stroke>) {
+        val s = PdfExporter.PDF_WIDTH / page.width
+        val hPt = page.height * s
+        val p = PDPage(PDRectangle(PdfExporter.PDF_WIDTH, hPt))
+        out.addPage(p)
+        val section = sections.lastOrNull() ?: Section("").also { sections += it }
+        if (section.first == null) section.first = p
+
+        val rect = PageComposer.pdfRect(c, page)
+        PDPageContentStream(out, p, PDPageContentStream.AppendMode.OVERWRITE, true, true).use { cs ->
+            if (rect != null && page.docId != null) {
+                val src = source(page.docId)
+                if (src != null && page.docPage < src.numberOfPages) {
+                    val srcPage = src.getPage(page.docPage)
+                    val form = layers.importPageAsForm(src, srcPage).apply {
+                        // Draw the page in its own coordinates; our matrix does the placement.
+                        setMatrix(AffineTransform())
+                        bBox = srcPage.cropBox
+                    }
+                    val crop = srcPage.cropBox
+                    cs.saveGraphicsState()
+                    cs.transform(PdfExporter.placementMatrix(
+                        crop.lowerLeftX, crop.lowerLeftY, crop.width, crop.height, srcPage.rotation,
+                        rect.left * s, hPt - rect.bottom * s, rect.width() * s, rect.height() * s,
+                    ))
+                    cs.drawForm(form)
+                    cs.restoreGraphicsState()
+                    outPageFor.putIfAbsent(page.docId to page.docPage, p)
+                    section.docs += page.docId
+                    placed += Placed(p, page, rect.left, rect.top, rect.width(), rect.height(), s, hPt)
+                }
+            }
+            // Everything else in page units, y pointing down like on screen.
+            cs.saveGraphicsState()
+            cs.transform(Matrix(s, 0f, 0f, -s, 0f, hPt))
+            if (rect == null) drawTemplate(cs, page)
+            for (st in strokes) drawStroke(cs, st)
+            cs.restoreGraphicsState()
+        }
+    }
+
+    private fun source(docId: Long): PDDocument? = sources.getOrPut(docId) {
+        val uuid = db.getDocument(docId)?.uuid ?: return@getOrPut null
+        val f = PdfStore.fileFor(c, uuid)
+        if (!f.exists()) null else runCatching { PDDocument.load(f, MemoryUsageSetting.setupTempFileOnly()) }.getOrNull()
+    }
+
+    // ------------------------------------------------------------------ vector drawing
+
+    private fun color(cs: PDPageContentStream, argb: Int) =
+        cs.setStrokingColor(Color.red(argb) / 255f, Color.green(argb) / 255f, Color.blue(argb) / 255f)
+
+    private fun alpha(cs: PDPageContentStream, a: Int) {
+        cs.setGraphicsStateParameters(alphaStates.getOrPut(a) {
+            PDExtendedGraphicsState().apply { strokingAlphaConstant = a / 255f; nonStrokingAlphaConstant = a / 255f }
+        })
+    }
+
+    private fun drawTemplate(cs: PDPageContentStream, page: Page) {
+        val w = page.width; val h = page.height
+        val sp = PageRenderer.SPACING
+        val grey = Color.rgb(0xB8, 0xB8, 0xB8)
+        cs.setLineWidth(1.5f)
+        when (page.template) {
+            PageTemplate.BLANK -> return
+            PageTemplate.LINED -> {
+                color(cs, grey)
+                var y = sp * 2
+                while (y < h - sp / 2) { cs.moveTo(0f, y); cs.lineTo(w, y); y += sp }
+                cs.stroke()
+                color(cs, Color.rgb(0xE0, 0x9A, 0x9A))
+                cs.moveTo(sp * 1.8f, 0f); cs.lineTo(sp * 1.8f, h); cs.stroke()
+            }
+            PageTemplate.GRID -> {
+                color(cs, grey)
+                var y = sp; while (y < h) { cs.moveTo(0f, y); cs.lineTo(w, y); y += sp }
+                var x = sp; while (x < w) { cs.moveTo(x, 0f); cs.lineTo(x, h); x += sp }
+                cs.stroke()
+            }
+            PageTemplate.DOTS -> {
+                color(cs, Color.rgb(0x90, 0x90, 0x90))
+                cs.setLineCapStyle(1); cs.setLineWidth(5.2f)
+                var y = sp
+                while (y < h) { var x = sp; while (x < w) { cs.moveTo(x, y); cs.lineTo(x + 0.01f, y); x += sp }; y += sp }
+                cs.stroke()
+            }
+        }
+    }
+
+    private fun drawStroke(cs: PDPageContentStream, st: Stroke) {
+        val pts = st.points
+        val n = st.pointCount
+        if (n == 0) return
+        color(cs, st.color)
+        alpha(cs, when (st.pen) { PenType.MARKER -> 0x66; PenType.PENCIL -> 0xC8; else -> 0xFF })
+        cs.setLineJoinStyle(1)
+        cs.setLineCapStyle(if (st.pen == PenType.MARKER) 2 else 1)
+        when (st.pen) {
+            PenType.MARKER, PenType.BALLPOINT -> {
+                val w = if (st.pen == PenType.MARKER) st.width else {
+                    var avg = 0f; for (i in 0 until n) avg += pts[i * 3 + 2]
+                    st.width * StrokeRenderer.widthFactor(st.pen, avg / n)
+                }
+                cs.setLineWidth(w)
+                smoothPath(cs, pts, n)
+                cs.stroke()
+            }
+            else -> variableWidth(cs, st, pts, n)
+        }
+    }
+
+    /** Same smoothing as on screen: quadratic curves through midpoints (written as cubics). */
+    private fun smoothPath(cs: PDPageContentStream, pts: FloatArray, n: Int) {
+        var cx = pts[0]; var cy = pts[1]
+        cs.moveTo(cx, cy)
+        if (n == 1) { cs.lineTo(cx + 0.01f, cy); return }
+        for (i in 1 until n - 1) {
+            val qx = pts[i * 3]; val qy = pts[i * 3 + 1]
+            val ex = (qx + pts[(i + 1) * 3]) / 2f; val ey = (qy + pts[(i + 1) * 3 + 1]) / 2f
+            cs.curveTo(cx + 2f / 3f * (qx - cx), cy + 2f / 3f * (qy - cy), ex + 2f / 3f * (qx - ex), ey + 2f / 3f * (qy - ey), ex, ey)
+            cx = ex; cy = ey
+        }
+        cs.lineTo(pts[(n - 1) * 3], pts[(n - 1) * 3 + 1])
+    }
+
+    /** Pressure pens: consecutive segments of (nearly) equal width are merged into one path. */
+    private fun variableWidth(cs: PDPageContentStream, st: Stroke, pts: FloatArray, n: Int) {
+        if (n == 1) {
+            cs.setLineWidth(st.width * StrokeRenderer.widthFactor(st.pen, pts[2]))
+            cs.moveTo(pts[0], pts[1]); cs.lineTo(pts[0] + 0.01f, pts[1]); cs.stroke()
+            return
+        }
+        val step = 0.3f
+        var pp = pts[2]
+        var runWidth = -1f
+        for (i in 1 until n) {
+            val sp = pp * 0.6f + pts[i * 3 + 2] * 0.4f
+            val w = (Math.round(st.width * StrokeRenderer.widthFactor(st.pen, sp) / step) * step).coerceAtLeast(step)
+            if (w != runWidth) {
+                if (runWidth > 0) cs.stroke()
+                cs.setLineWidth(w)
+                cs.moveTo(pts[(i - 1) * 3], pts[(i - 1) * 3 + 1])
+                runWidth = w
+            }
+            cs.lineTo(pts[i * 3], pts[i * 3 + 1])
+            pp = sp
+        }
+        cs.stroke()
+    }
+
+    // ------------------------------------------------------------------ links & bookmarks
+
+    private fun addLinks() {
+        val noBorder = PDBorderStyleDictionary().apply { width = 0f }
+        for (pl in placed) {
+            val docId = pl.page.docId ?: continue
+            for (l in db.docLinks(docId, pl.page.docPage)) {
+                val left = (pl.pdfLeft + l.left * pl.pdfW) * pl.scale
+                val right = (pl.pdfLeft + l.right * pl.pdfW) * pl.scale
+                val top = pl.heightPt - (pl.pdfTop + l.top * pl.pdfH) * pl.scale
+                val bottom = pl.heightPt - (pl.pdfTop + l.bottom * pl.pdfH) * pl.scale
+                val action = when {
+                    l.targetPage != null -> {
+                        val target = outPageFor[docId to l.targetPage] ?: continue
+                        PDActionGoTo().apply { destination = PDPageFitDestination().apply { page = target } }
+                    }
+                    l.uri != null -> PDActionURI().apply { uri = l.uri }
+                    else -> continue
+                }
+                pl.outPage.annotations.add(PDAnnotationLink().apply {
+                    rectangle = PDRectangle(left, bottom, right - left, top - bottom)
+                    borderStyle = noBorder
+                    this.action = action
+                })
+            }
+        }
+    }
+
+    /** One bookmark per notebook section, with the imported PDF's own contents beneath it. */
+    private fun addOutline() {
+        val outline = PDDocumentOutline()
+        var any = false
+        val docsDone = HashSet<Long>()
+        for (sec in sections) {
+            val first = sec.first ?: continue
+            val item = PDOutlineItem().apply {
+                title = sec.title.ifBlank { "Notes" }
+                destination = PDPageFitDestination().apply { page = first }
+            }
+            for (docId in sec.docs) {
+                if (!docsDone.add(docId)) continue
+                val stack = ArrayList<Pair<Int, PDOutlineItem>>()
+                for (e in db.docOutline(docId)) {
+                    val target = outPageFor[docId to e.targetPage] ?: continue
+                    val child = PDOutlineItem().apply {
+                        title = e.title
+                        destination = PDPageFitDestination().apply { page = target }
+                    }
+                    while (stack.isNotEmpty() && stack.last().first >= e.level) stack.removeAt(stack.lastIndex)
+                    (stack.lastOrNull()?.second ?: item).addLast(child)
+                    stack += e.level to child
+                }
+            }
+            outline.addLast(item)
+            any = true
+        }
+        if (any) out.documentCatalog.documentOutline = outline
+    }
+
+    fun finish(stream: OutputStream) {
+        if (out.numberOfPages == 0) out.addPage(PDPage(PDRectangle(PdfExporter.PDF_WIDTH, PdfExporter.PDF_WIDTH * 4 / 3)))
+        addLinks()
+        addOutline()
+        out.save(stream)
+    }
+
+    override fun close() {
+        runCatching { out.close() }
+        sources.values.forEach { d -> runCatching { d?.close() } }
     }
 }
