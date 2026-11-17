@@ -42,6 +42,10 @@ class InkCanvasView @JvmOverloads constructor(
         fun onPageScaleChanged(pxPerUnit: Float) {}
         /** The writing area is now [w] x [h] pixels. */
         fun onViewportChanged(w: Int, h: Int) {}
+        /** The selection changed; [count] strokes are selected. */
+        fun onSelectionChanged(count: Int) {}
+        /** Strokes were changed in place (moved / recoloured): same ids, [before] → [after]. */
+        fun onStrokesReplaced(before: List<Stroke>, after: List<Stroke>) {}
     }
 
     var listener: Listener? = null
@@ -59,6 +63,13 @@ class InkCanvasView @JvmOverloads constructor(
     private var color = Color.BLACK
     private var widthPage = PenType.BALLPOINT.defaultWidth
     private var eraserTool = false
+    private var selectTool = false
+    private val selected = LinkedHashSet<Long>()
+    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; color = Color.BLACK; strokeWidth = 3f
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(14f, 10f), 0f)
+    }
+    private val handlePaint = Paint().apply { style = Paint.Style.FILL; color = Color.BLACK }
     private var paused = false
 
     private var content: Bitmap? = null
@@ -105,6 +116,7 @@ class InkCanvasView @JvmOverloads constructor(
             it.setDrawingArea(Rect(pageRect.left.toInt(), pageRect.top.toInt(), pageRect.right.toInt(), pageRect.bottom.toInt()))
             applyPenToInput()
             it.setEraserTool(eraserTool)
+            it.setSelectTool(selectTool)
             it.setPaused(paused)
         }
     }
@@ -156,6 +168,7 @@ class InkCanvasView @JvmOverloads constructor(
         val sizeChanged = width != pageW || height != pageH
         pageW = width; pageH = height
         if (sizeChanged && this.width > 0 && this.height > 0) relayout()
+        if (this.pageId != pageId && selected.isNotEmpty()) { selected.clear(); listener?.onSelectionChanged(0) }
         this.pageId = pageId
         this.template = template
         this.pdfBitmap = pdf
@@ -188,6 +201,77 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Pause pen capture while dialogs/menus cover the canvas. */
+    // ------------------------------------------------------------------ selection
+
+    fun setSelectTool(enabled: Boolean) {
+        selectTool = enabled
+        input?.setSelectTool(enabled)
+        if (!enabled && selected.isNotEmpty()) clearSelection()
+    }
+
+    val selectedStrokes: List<Stroke> get() = strokes.filter { it.id in selected }
+
+    fun clearSelection() {
+        if (selected.isEmpty()) return
+        selected.clear()
+        rebuildContent(); refreshSurface()
+        listener?.onSelectionChanged(0)
+    }
+
+    fun select(ids: Collection<Long>) {
+        selected.clear(); selected.addAll(ids)
+        rebuildContent(); refreshSurface()
+        listener?.onSelectionChanged(selected.size)
+    }
+
+    /** Swaps in changed versions of existing strokes (matched by id), e.g. for undo of a move. */
+    fun replaceStrokes(list: List<Stroke>) {
+        val byId = list.associateBy { it.id }
+        for (i in strokes.indices) byId[strokes[i].id]?.let { strokes[i] = it }
+        rebuildContent(); refreshSurface()
+    }
+
+    override fun onSelectPath(points: FloatArray) {
+        if (pageId < 0 || points.isEmpty()) return
+        val pts = toPage(points)
+        val box = Selection.bounds(selectedStrokes)
+        val n = pts.size / 3
+        val startsOnSelection = box != null && RectF(box).apply { inset(-24f, -24f) }.contains(pts[0], pts[1])
+        when {
+            // Drag that starts on the selection: move it.
+            startsOnSelection && !Selection.isTap(pts) -> {
+                val dx = pts[(n - 1) * 3] - pts[0]; val dy = pts[(n - 1) * 3 + 1] - pts[1]
+                val before = selectedStrokes
+                val after = Selection.moved(before, dx, dy)
+                replaceStrokesQuiet(after)
+                rebuildContent(); refreshSurface()
+                listener?.onStrokesReplaced(before, after)
+            }
+            // Tap: select the stroke under the pen, or clear the selection.
+            Selection.isTap(pts) -> {
+                val hit = Selection.hit(strokes, pts[0], pts[1])
+                if (hit != null) select(listOf(hit.id)) else { selected.clear(); rebuildContent(); refreshSurface(); listener?.onSelectionChanged(0) }
+            }
+            // Lasso.
+            else -> select(Selection.lasso(strokes, pts).map { it.id })
+        }
+    }
+
+    private fun replaceStrokesQuiet(list: List<Stroke>) {
+        val byId = list.associateBy { it.id }
+        for (i in strokes.indices) byId[strokes[i].id]?.let { strokes[i] = it }
+    }
+
+    private fun drawSelection(c: Canvas) {
+        val box = Selection.bounds(selectedStrokes) ?: return
+        box.inset(-10f, -10f)
+        c.drawRect(box, selectionPaint)
+        val h = 9f
+        for (x in floatArrayOf(box.left, box.right)) for (y in floatArrayOf(box.top, box.bottom)) {
+            c.drawRect(x - h, y - h, x + h, y + h, handlePaint)
+        }
+    }
+
     fun setInputPaused(paused: Boolean) {
         this.paused = paused
         input?.setPaused(paused)
@@ -202,6 +286,7 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun removeStrokes(ids: Set<Long>) {
         strokes.removeAll { it.id in ids }
+        if (selected.removeAll(ids)) listener?.onSelectionChanged(selected.size)
         rebuildContent(); refreshSurface()
     }
 
@@ -227,6 +312,7 @@ class InkCanvasView @JvmOverloads constructor(
         c.concat(pageToView)
         c.clipRect(0f, 0f, pageW, pageH)
         PageRenderer.drawPage(c, template, strokes, pdfBitmap, pdfRect, pageW, pageH)
+        if (selected.isNotEmpty()) drawSelection(c)
         c.restore()
     }
 

@@ -242,6 +242,42 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         touchNotebook(id)
     }
 
+    /**
+     * Moves notebook [id] (with everything inside it) into [newParent], or to the top level of the
+     * library when [newParent] is null. It goes to the end of its new list. Returns false (and
+     * changes nothing) if that would put a notebook inside itself.
+     */
+    fun moveNotebookTo(id: Long, newParent: Long?): Boolean {
+        val nb = getNotebook(id) ?: return false
+        if (newParent != null && ancestry(newParent).any { it.id == id }) return false
+        if (nb.parentId == newParent) return true
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val order = if (newParent == null) 0 else db.rawQuery(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM notebooks WHERE parent_id=?", arrayOf(newParent.toString())
+            ).use { it.moveToFirst(); it.getInt(0) }
+            db.update("notebooks", ContentValues().apply {
+                if (newParent != null) put("parent_id", newParent) else putNull("parent_id")
+                put("sort_order", order)
+            }, "id=?", arrayOf(id.toString()))
+            nb.parentId?.let { touchNotebookIn(db, it) }
+            touchNotebookIn(db, id) // also marks the new parents
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Every notebook as (notebook, depth), in library order — for "Move to…" pickers. */
+    fun tree(): List<Pair<Notebook, Int>> {
+        val out = ArrayList<Pair<Notebook, Int>>()
+        fun walk(nb: Notebook, depth: Int) { out += nb to depth; listChildren(nb.id).forEach { walk(it, depth + 1) } }
+        listNotebooks(NotebookSort.NAME).forEach { walk(it, 0) }
+        return out
+    }
+
     /** Moves a sub-notebook up (-1) or down (+1) among its siblings. */
     fun moveNotebook(nb: Notebook, delta: Int) {
         val parent = nb.parentId ?: return

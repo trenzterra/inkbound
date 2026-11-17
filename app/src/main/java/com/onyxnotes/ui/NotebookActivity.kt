@@ -32,6 +32,8 @@ import com.onyxnotes.data.Stroke
 import com.onyxnotes.databinding.ActivityNotebookBinding
 import com.onyxnotes.export.PdfExporter
 import com.onyxnotes.ink.InkCanvasView
+import com.onyxnotes.ink.InkClipboard
+import com.onyxnotes.ink.Selection
 import com.onyxnotes.pdf.PageComposer
 import com.onyxnotes.pdf.PdfStore
 import kotlinx.coroutines.Dispatchers
@@ -51,8 +53,10 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     private sealed class Action {
-        class Draw(val stroke: Stroke) : Action()
+        class Add(val strokes: List<Stroke>) : Action()
         class Erase(val strokes: List<Stroke>) : Action()
+        /** Strokes changed in place (moved / recoloured). */
+        class Replace(val before: List<Stroke>, val after: List<Stroke>) : Action()
     }
 
     private lateinit var b: ActivityNotebookBinding
@@ -62,6 +66,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private var pages: List<Page> = emptyList()
     private var pageIndex = 0
     private var eraser = false
+    private var selecting = false
 
     private val undo = ArrayDeque<Action>()
     private val redo = ArrayDeque<Action>()
@@ -149,10 +154,18 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.title.setOnClickListener { renameDialog() }
         penButtons.forEach { (pen, view) ->
             view.setOnClickListener {
-                if (pens.pen == pen && !eraser) colorDialog() else { pens.pen = pen; eraser = false; applyPen() }
+                if (pens.pen == pen && !eraser && !selecting) colorDialog() else { pens.pen = pen; eraser = false; selecting = false; applyPen() }
             }
         }
-        b.eraser.setOnClickListener { eraser = !eraser; applyPen() }
+        b.eraser.setOnClickListener { eraser = !eraser; selecting = false; applyPen() }
+        b.selectTool.setOnClickListener { selecting = !selecting; eraser = false; applyPen() }
+        b.selDone.setOnClickListener { selecting = false; applyPen() }
+        b.selCopy.setOnClickListener { copySelection() }
+        b.selCut.setOnClickListener { copySelection(); deleteSelection() }
+        b.selDelete.setOnClickListener { deleteSelection() }
+        b.selPaste.setOnClickListener { paste() }
+        b.selDuplicate.setOnClickListener { duplicateSelection() }
+        b.selColour.setOnClickListener { colorDialog() }
         b.colorButton.setOnClickListener { colorDialog() }
         b.width.setOnClickListener { widthDialog() }
         b.undo.setOnClickListener { doUndo() }
@@ -168,8 +181,13 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun applyPen() {
         val pen = pens.pen
-        penButtons.forEach { (p, v) -> v.isSelected = p == pen && !eraser }
+        penButtons.forEach { (p, v) -> v.isSelected = p == pen && !eraser && !selecting }
         b.eraser.isSelected = eraser
+        b.selectTool.isSelected = selecting
+        b.navRow.visibility = if (selecting) View.INVISIBLE else View.VISIBLE
+        b.selectionBar.visibility = if (selecting) View.VISIBLE else View.GONE
+        b.canvas.setSelectTool(selecting)
+        updateSelectionBar()
         val swatch = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(pens.color(pen))
@@ -383,7 +401,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     // ------------------------------------------------------------------ ink events
 
     override fun onStrokeAdded(stroke: Stroke) {
-        undo.addLast(Action.Draw(stroke)); redo.clear()
+        undo.addLast(Action.Add(listOf(stroke))); redo.clear()
         trimUndo()
         DbWriter.write { db.insertStrokes(notebook.id, listOf(stroke)) }
         updateNav()
@@ -401,13 +419,17 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private fun doUndo() {
         val a = undo.removeLastOrNull() ?: return
         when (a) {
-            is Action.Draw -> {
-                b.canvas.removeStrokes(setOf(a.stroke.id))
-                DbWriter.write { db.deleteStrokes(notebook.id, listOf(a.stroke.id)) }
+            is Action.Add -> {
+                b.canvas.removeStrokes(a.strokes.map { it.id }.toSet())
+                DbWriter.write { db.deleteStrokes(notebook.id, a.strokes.map { it.id }) }
             }
             is Action.Erase -> {
                 b.canvas.addStrokes(a.strokes)
                 DbWriter.write { db.insertStrokes(notebook.id, a.strokes) }
+            }
+            is Action.Replace -> {
+                b.canvas.replaceStrokes(a.before)
+                DbWriter.write { db.insertStrokes(notebook.id, a.before) }
             }
         }
         redo.addLast(a)
@@ -417,17 +439,80 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private fun doRedo() {
         val a = redo.removeLastOrNull() ?: return
         when (a) {
-            is Action.Draw -> {
-                b.canvas.addStrokes(listOf(a.stroke))
-                DbWriter.write { db.insertStrokes(notebook.id, listOf(a.stroke)) }
+            is Action.Add -> {
+                b.canvas.addStrokes(a.strokes)
+                DbWriter.write { db.insertStrokes(notebook.id, a.strokes) }
             }
             is Action.Erase -> {
                 b.canvas.removeStrokes(a.strokes.map { it.id }.toSet())
                 DbWriter.write { db.deleteStrokes(notebook.id, a.strokes.map { it.id }) }
             }
+            is Action.Replace -> {
+                b.canvas.replaceStrokes(a.after)
+                DbWriter.write { db.insertStrokes(notebook.id, a.after) }
+            }
         }
         undo.addLast(a)
         updateNav()
+    }
+
+    // ------------------------------------------------------------------ selection
+
+    override fun onSelectionChanged(count: Int) = updateSelectionBar()
+
+    override fun onStrokesReplaced(before: List<Stroke>, after: List<Stroke>) {
+        undo.addLast(Action.Replace(before, after)); redo.clear(); trimUndo()
+        DbWriter.write { db.insertStrokes(notebook.id, after) }
+        updateNav()
+    }
+
+    private fun updateSelectionBar() {
+        val n = b.canvas.selectedStrokes.size
+        b.selCount.text = when (n) {
+            0 -> "Circle writing to select"
+            1 -> "1 stroke selected"
+            else -> "$n strokes selected"
+        }
+        for (v in listOf(b.selCopy, b.selCut, b.selDelete, b.selDuplicate, b.selColour)) v.isEnabled = n > 0
+        b.selPaste.isEnabled = !InkClipboard.isEmpty
+    }
+
+    private fun copySelection() {
+        val sel = b.canvas.selectedStrokes
+        if (sel.isEmpty()) return
+        InkClipboard.copy(sel)
+        updateSelectionBar()
+        toast(if (sel.size == 1) "Copied 1 stroke" else "Copied ${sel.size} strokes")
+    }
+
+    private fun deleteSelection() {
+        val sel = b.canvas.selectedStrokes
+        if (sel.isEmpty()) return
+        b.canvas.removeStrokes(sel.map { it.id }.toSet())
+        onStrokesErased(sel)
+    }
+
+    /** Adds [strokes] to the page as one undoable step and selects them (ready to drag into place). */
+    private fun addAndSelect(strokes: List<Stroke>) {
+        if (strokes.isEmpty()) return
+        b.canvas.addStrokes(strokes)
+        undo.addLast(Action.Add(strokes)); redo.clear(); trimUndo()
+        DbWriter.write { db.insertStrokes(notebook.id, strokes) }
+        if (!selecting) { selecting = true; applyPen() }
+        b.canvas.select(strokes.map { it.id })
+        updateNav()
+    }
+
+    private fun duplicateSelection() {
+        addAndSelect(Selection.copies(b.canvas.selectedStrokes, pages[pageIndex].id, 40f, 40f))
+    }
+
+    /** Pastes at the same spot; on the page it was copied from, offset a little so it's visible. */
+    private fun paste() {
+        if (InkClipboard.isEmpty) return
+        val pageId = pages[pageIndex].id
+        val offset = if (InkClipboard.sourcePageId == pageId) 40f else 0f
+        addAndSelect(Selection.copies(InkClipboard.strokes, pageId, offset, offset))
     }
 
     private fun clearPage() {
@@ -450,6 +535,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun colorDialog() {
         val pen = pens.pen
+        val selection = if (selecting) b.canvas.selectedStrokes else emptyList()
         val grid = GridLayout(this).apply {
             columnCount = 5
             setPadding(dp(16), dp(16), dp(16), dp(8))
@@ -463,42 +549,106 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     setStroke(if (c == pens.color(pen)) dp(4) else dp(1), Color.BLACK)
                 }
                 contentDescription = PenSettings.PALETTE_NAMES[i]
-                setOnClickListener { pens.setColor(pen, c); dialog.dismiss() }
+                setOnClickListener {
+                    if (selection.isNotEmpty()) {
+                        val after = Selection.recoloured(selection, c)
+                        b.canvas.replaceStrokes(after)
+                        onStrokesReplaced(selection, after)
+                    } else pens.setColor(pen, c)
+                    dialog.dismiss()
+                }
             }
             grid.addView(v, GridLayout.LayoutParams().apply {
                 width = dp(52); height = dp(52); setMargins(dp(8), dp(8), dp(8), dp(8))
             })
         }
-        dialog = AlertDialog.Builder(this).setTitle("${pen.label} colour").setView(grid)
+        dialog = AlertDialog.Builder(this)
+            .setTitle(if (selection.isNotEmpty()) "Colour of selected writing" else "${pen.label} colour").setView(grid)
             .setNegativeButton("Close", null).create()
         show(dialog)
     }
 
-    /** Thickness picker: each option is drawn as a sample stroke in the pen's colour. */
+    /**
+     * Thickness picker: a live preview, a slider and a number box for any thickness from 0.5 to 60,
+     * plus one-tap presets drawn as sample strokes.
+     */
     private fun widthDialog() {
         val pen = pens.pen
+        val color = pens.color(pen)
         val density = resources.displayMetrics.density
+        var value = pens.width(pen)
         lateinit var dialog: AlertDialog
-        val list = android.widget.LinearLayout(this).apply {
+
+        val root = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(20), dp(8), dp(20), dp(4))
         }
-        for (w in PenSettings.WIDTHS) {
-            val row = android.widget.ImageView(this).apply {
-                setImageDrawable(StrokeSampleDrawable(pen, pens.color(pen), StrokeSampleDrawable.previewPx(w, density)))
-                setBackgroundResource(R.drawable.tool_bg_flat)
-                isSelected = w == pens.width(pen)
-                setPadding(dp(18), dp(6), dp(18), dp(6))
-                contentDescription = "Thickness $w"
-                setOnClickListener { pens.setWidth(pen, w); dialog.dismiss() }
+        val preview = android.widget.ImageView(this).apply {
+            setBackgroundResource(R.drawable.card_bg)
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        root.addView(preview, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dp(70)))
+
+        val row = android.widget.LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, 0) }
+        val slider = android.widget.SeekBar(this).apply { max = 119 } // 0.5 … 60 in 0.5 steps
+        val number = android.widget.EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            minEms = 3; gravity = android.view.Gravity.CENTER
+        }
+        row.addView(slider, android.widget.LinearLayout.LayoutParams(0, dp(48), 1f))
+        row.addView(number)
+        root.addView(row)
+
+        var updating = false
+        fun show(w: Float, fromText: Boolean = false) {
+            value = w.coerceIn(0.5f, 60f)
+            preview.setImageDrawable(StrokeSampleDrawable(pen, color, StrokeSampleDrawable.previewPx(value, density)))
+            updating = true
+            slider.progress = (value * 2).toInt() - 1
+            if (!fromText) number.setText(formatWidth(value))
+            updating = false
+        }
+        slider.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, fromUser: Boolean) { if (fromUser && !updating) show((p + 1) / 2f) }
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+        })
+        number.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(e: android.text.Editable?) {
+                if (!updating) e.toString().replace(',', '.').toFloatOrNull()?.let { show(it, fromText = true) }
             }
-            list.addView(row, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dp(46)))
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+
+        root.addView(android.widget.TextView(this).apply {
+            text = "Presets"; textSize = 14f; setTextColor(Color.DKGRAY); setPadding(0, dp(12), 0, dp(4))
+        })
+        val presets = android.widget.GridLayout(this).apply { columnCount = 2 }
+        for (w in PenSettings.WIDTHS) {
+            presets.addView(android.widget.ImageView(this).apply {
+                setImageDrawable(StrokeSampleDrawable(pen, color, StrokeSampleDrawable.previewPx(w, density)))
+                // Current size gets an outline (a black fill would hide the black sample stroke).
+                setBackgroundResource(if (w == pens.width(pen)) R.drawable.card_bg else R.drawable.tool_bg_flat)
+                setPadding(dp(14), dp(4), dp(14), dp(4))
+                contentDescription = "Thickness ${formatWidth(w)}"
+                setOnClickListener { pens.setWidth(pen, w); dialog.dismiss() }
+            }, android.widget.GridLayout.LayoutParams().apply {
+                width = dp(150); height = dp(42)
+                columnSpec = android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f)
+            })
         }
+        root.addView(presets)
+        show(value)
+
         dialog = AlertDialog.Builder(this).setTitle("${pen.label} thickness")
-            .setView(android.widget.ScrollView(this).apply { addView(list) })
-            .setNegativeButton("Close", null).create()
+            .setView(android.widget.ScrollView(this).apply { addView(root) })
+            .setPositiveButton("Use") { _, _ -> pens.setWidth(pen, value) }
+            .setNegativeButton("Cancel", null).create()
         show(dialog)
     }
+
+    private fun formatWidth(w: Float) = if (w % 1f == 0f) "${w.toInt()}" else "%.1f".format(w)
 
     private fun dateDialog() {
         show(NotebookActions.datePicker(this, notebook.datedAt) { picked ->
@@ -534,7 +684,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             if (side) { topMargin = dp(6); bottomMargin = dp(8); gravity = android.view.Gravity.CENTER_HORIZONTAL }
             else { marginStart = dp(4); marginEnd = dp(10) }
         }
-        for (v in listOf(b.penBallpoint, b.penFountain, b.penPencil, b.penBrush, b.penMarker, b.eraser)) {
+        for (v in listOf(b.penBallpoint, b.penFountain, b.penPencil, b.penBrush, b.penMarker, b.eraser, b.selectTool)) {
             (v.layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
                 marginEnd = if (side) 0 else dp(4); bottomMargin = if (side) dp(4) else 0
             }

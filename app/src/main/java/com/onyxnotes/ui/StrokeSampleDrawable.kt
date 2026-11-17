@@ -50,6 +50,6 @@ class StrokeSampleDrawable(
 
     companion object {
         /** Maps a pen width (page units) to a legible preview width in pixels. */
-        fun previewPx(width: Float, density: Float) = (width * 0.55f * density).coerceIn(1.5f * density, 22f * density)
+        fun previewPx(width: Float, density: Float) = (width * 0.55f * density).coerceIn(1f * density, 26f * density)
     }
 }

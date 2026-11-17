@@ -38,6 +38,7 @@ class OnyxInkInput(
     private var opened = false
     private var paused = false
     private var eraserTool = false
+    private var selectTool = false
     private var pen = PenType.BALLPOINT
     private var color = Color.BLACK
     private var widthPx = 3f
@@ -49,7 +50,13 @@ class OnyxInkInput(
 
         override fun onRawDrawingTouchPointListReceived(list: TouchPointList) {
             val pts = pack(list)
-            main.post { if (eraserTool) listener.onEraserPath(pts) else listener.onPenStroke(pts) }
+            main.post {
+                when {
+                    eraserTool -> listener.onEraserPath(pts)
+                    selectTool -> listener.onSelectPath(pts)
+                    else -> listener.onPenStroke(pts)
+                }
+            }
         }
 
         override fun onBeginRawErasing(b: Boolean, p: TouchPoint) {}
@@ -113,9 +120,16 @@ class OnyxInkInput(
             PenType.MARKER -> TouchHelper.STROKE_STYLE_MARKER
             PenType.BRUSH -> TouchHelper.STROKE_STYLE_NEO_BRUSH
         }
-        helper.setStrokeStyle(style)
-        helper.setStrokeWidth(widthPx)
-        helper.setStrokeColor(color or 0xFF000000.toInt())
+        if (selectTool) {
+            // Selection lasso: thin dashed grey line, drawn live like ink.
+            helper.setStrokeStyle(TouchHelper.STROKE_STYLE_DASH)
+            helper.setStrokeWidth(3f)
+            helper.setStrokeColor(0xFF777777.toInt())
+        } else {
+            helper.setStrokeStyle(style)
+            helper.setStrokeWidth(widthPx)
+            helper.setStrokeColor(color or 0xFF000000.toInt())
+        }
         // With the eraser tool active, keep capturing the pen but don't paint fast ink.
         helper.setRawDrawingRenderEnabled(!eraserTool)
     }
@@ -123,6 +137,11 @@ class OnyxInkInput(
     override fun setEraserTool(enabled: Boolean) {
         eraserTool = enabled
         if (opened) helper.setRawDrawingRenderEnabled(!enabled)
+    }
+
+    override fun setSelectTool(enabled: Boolean) {
+        selectTool = enabled
+        if (opened) applyPen()
     }
 
     override fun setPaused(paused: Boolean) {

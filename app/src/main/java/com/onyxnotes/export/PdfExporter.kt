@@ -51,11 +51,23 @@ import java.util.zip.ZipOutputStream
 object PdfExporter {
     const val PDF_WIDTH = 595f
 
+    /** What happened during an export. Page numbers are 1-based positions in the exported PDF. */
+    class Report(val pages: Int, val copiedAsImage: List<Int>, val couldNotCopy: List<Int>) {
+        val summary: String? get() = buildList {
+            if (copiedAsImage.isNotEmpty()) add("${copiedAsImage.size} damaged PDF page(s) were copied as pictures, so their text isn't selectable: ${list(copiedAsImage)}.")
+            if (couldNotCopy.isNotEmpty()) add("${couldNotCopy.size} PDF page(s) couldn't be read at all and are blank apart from your writing: ${list(couldNotCopy)}.")
+        }.joinToString("\n\n").ifEmpty { null }
+        private fun list(p: List<Int>) = p.take(12).joinToString(", ") + if (p.size > 12) "…" else ""
+    }
+
+    /** Thrown when an export stops; says which page it stopped on. */
+    class ExportException(message: String, cause: Throwable) : Exception(message, cause)
+
     /** [progress] gets (pages done, total pages). */
     fun writeNotebook(
         context: Context, notebook: Notebook, out: OutputStream, includeSubNotebooks: Boolean = true,
         progress: (Int, Int) -> Unit = { _, _ -> },
-    ) {
+    ): Report {
         val db = NotesDatabase.get(context)
         val notebooks = if (includeSubNotebooks) db.subtree(notebook) else listOf(notebook)
         val sections = notebooks.map { it to db.listPages(it.id) }
@@ -65,11 +77,23 @@ object PdfExporter {
             for ((nb, pages) in sections) {
                 w.startSection(nb.title)
                 for (page in pages) {
-                    w.addPage(page, db.loadStrokes(page.id))
+                    try {
+                        w.addPage(page, db.loadStrokes(page.id))
+                    } catch (t: Throwable) {
+                        throw ExportException(
+                            "Export stopped at page ${done + 1} of $total" +
+                                (if (t is OutOfMemoryError) " (out of memory)." else ": ${t.message ?: t.javaClass.simpleName}"), t
+                        )
+                    }
                     progress(++done, total)
                 }
             }
-            w.finish(out)
+            try {
+                w.finish(out)
+            } catch (t: Throwable) {
+                throw ExportException("Export failed while saving the file: ${t.message ?: t.javaClass.simpleName}", t)
+            }
+            return Report(total, w.copiedAsImage, w.couldNotCopy)
         }
     }
 
@@ -191,26 +215,21 @@ private class VectorPdfWriter(private val c: Context) : Closeable {
         val rect = PageComposer.pdfRect(c, page)
         PDPageContentStream(out, p, PDPageContentStream.AppendMode.OVERWRITE, true, true).use { cs ->
             if (rect != null && page.docId != null) {
-                val src = source(page.docId)
-                if (src != null && page.docPage < src.numberOfPages) {
-                    val srcPage = src.getPage(page.docPage)
-                    val form = layers.importPageAsForm(src, srcPage).apply {
-                        // Draw the page in its own coordinates; our matrix does the placement.
-                        setMatrix(AffineTransform())
-                        bBox = srcPage.cropBox
-                    }
-                    val crop = srcPage.cropBox
-                    cs.saveGraphicsState()
-                    cs.transform(PdfExporter.placementMatrix(
-                        crop.lowerLeftX, crop.lowerLeftY, crop.width, crop.height, srcPage.rotation,
-                        rect.left * s, hPt - rect.bottom * s, rect.width() * s, rect.height() * s,
-                    ))
-                    cs.drawForm(form)
-                    cs.restoreGraphicsState()
-                    outPageFor.putIfAbsent(page.docId to page.docPage, p)
-                    section.docs += page.docId
-                    placed += Placed(p, page, rect.left, rect.top, rect.width(), rect.height(), s, hPt)
+                val number = out.numberOfPages
+                // Best: copy the original page (real text, small). If that page is damaged, fall back
+                // to a picture of it, and if even that fails, leave it blank — never stop the export.
+                val copied = runCatching { drawOriginal(cs, page, rect, s, hPt) }.getOrElse { e ->
+                    if (e is OutOfMemoryError) throw e
+                    android.util.Log.w("OnyxNotes", "Page $number: copying failed, trying as picture", e)
+                    false
                 }
+                if (!copied) {
+                    if (runCatching { drawAsPicture(cs, page, rect, s, hPt) }.getOrDefault(false)) copiedAsImage += number
+                    else couldNotCopy += number
+                }
+                outPageFor.putIfAbsent(page.docId to page.docPage, p)
+                section.docs += page.docId
+                placed += Placed(p, page, rect.left, rect.top, rect.width(), rect.height(), s, hPt)
             }
             // Everything else in page units, y pointing down like on screen.
             cs.saveGraphicsState()
@@ -219,6 +238,40 @@ private class VectorPdfWriter(private val c: Context) : Closeable {
             for (st in strokes) drawStroke(cs, st)
             cs.restoreGraphicsState()
         }
+    }
+
+    val copiedAsImage = ArrayList<Int>()
+    val couldNotCopy = ArrayList<Int>()
+
+    /** Copies the original PDF page in as a vector form (keeps its text). False if unavailable. */
+    private fun drawOriginal(cs: PDPageContentStream, page: Page, rect: android.graphics.RectF, s: Float, hPt: Float): Boolean {
+        val src = source(page.docId!!) ?: return false
+        if (page.docPage >= src.numberOfPages) return false
+        val srcPage = src.getPage(page.docPage)
+        val form = layers.importPageAsForm(src, srcPage).apply {
+            // Draw the page in its own coordinates; our matrix does the placement.
+            setMatrix(AffineTransform())
+            bBox = srcPage.cropBox
+        }
+        val crop = srcPage.cropBox
+        cs.saveGraphicsState()
+        cs.transform(PdfExporter.placementMatrix(
+            crop.lowerLeftX, crop.lowerLeftY, crop.width, crop.height, srcPage.rotation,
+            rect.left * s, hPt - rect.bottom * s, rect.width() * s, rect.height() * s,
+        ))
+        cs.drawForm(form)
+        cs.restoreGraphicsState()
+        return true
+    }
+
+    /** Fallback for damaged pages: Android's (more forgiving) PDF renderer → JPEG. */
+    private fun drawAsPicture(cs: PDPageContentStream, page: Page, rect: android.graphics.RectF, s: Float, hPt: Float): Boolean {
+        val uuid = db.getDocument(page.docId!!)?.uuid ?: return false
+        val wPx = (rect.width() * s * 2f).toInt(); val hPx = (rect.height() * s * 2f).toInt() // ~144 dpi
+        val bmp = PdfStore.render(c, uuid, page.docPage, wPx, hPx) ?: return false
+        val img = com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory.createFromImage(out, bmp, 0.8f)
+        cs.drawImage(img, rect.left * s, hPt - rect.bottom * s, rect.width() * s, rect.height() * s)
+        return true
     }
 
     private fun source(docId: Long): PDDocument? = sources.getOrPut(docId) {

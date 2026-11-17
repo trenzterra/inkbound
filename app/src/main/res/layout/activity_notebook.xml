@@ -6,8 +6,13 @@
     android:background="@color/paper"
     android:orientation="vertical">
 
-    <!-- Row 1: navigation, title, history, pages -->
+    <!-- Row 1: navigation, title, history, pages — replaced by the selection bar while selecting -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+
     <LinearLayout
+        android:id="@+id/navRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
@@ -59,6 +64,46 @@
         <ImageView android:id="@+id/more" style="@style/IconButton" android:layout_marginEnd="0dp" android:src="@drawable/ic_more" android:contentDescription="More" />
     </LinearLayout>
 
+    <HorizontalScrollView
+        android:id="@+id/selectionBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/paper"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="6dp">
+
+            <TextView android:id="@+id/selDone" style="@style/BarButton" android:drawableStart="@drawable/ic_done" android:text="Done" />
+            <TextView
+                android:id="@+id/selCount"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:gravity="center_vertical"
+                android:minWidth="120dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="12dp"
+                android:textColor="@color/ink"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                tools:text="3 selected" />
+            <TextView android:id="@+id/selPaste" style="@style/BarButton" android:drawableStart="@drawable/ic_paste" android:text="Paste" />
+            <TextView android:id="@+id/selCopy" style="@style/BarButton" android:drawableStart="@drawable/ic_copy" android:text="Copy" />
+            <TextView android:id="@+id/selCut" style="@style/BarButton" android:drawableStart="@drawable/ic_cut" android:text="Cut" />
+            <TextView android:id="@+id/selDuplicate" style="@style/BarButton" android:drawableStart="@drawable/ic_duplicate" android:text="Duplicate" />
+            <TextView android:id="@+id/selColour" style="@style/BarButton" android:drawableStart="@drawable/ic_palette" android:text="Colour" />
+            <TextView android:id="@+id/selDelete" style="@style/BarButton" android:drawableStart="@drawable/ic_delete" android:text="Delete" />
+        </LinearLayout>
+    </HorizontalScrollView>
+    </FrameLayout>
+
     <!-- Pens & tools. This strip is moved into the left or right dock when the user chooses
          a side toolbar (NotebookActivity.applyToolbarPosition). -->
     <HorizontalScrollView
@@ -84,6 +129,7 @@
             <TextView android:id="@+id/penBrush" style="@style/PenButton" android:drawableTop="@drawable/ic_pen_brush" android:text="Brush" />
             <TextView android:id="@+id/penMarker" style="@style/PenButton" android:drawableTop="@drawable/ic_pen_marker" android:text="Highlight" />
             <TextView android:id="@+id/eraser" style="@style/PenButton" android:drawableTop="@drawable/ic_eraser" android:text="Eraser" />
+            <TextView android:id="@+id/selectTool" style="@style/PenButton" android:drawableTop="@drawable/ic_select" android:text="Select" />
 
             <View android:id="@+id/toolDivider" android:layout_width="1dp" android:layout_height="40dp" android:layout_marginStart="4dp" android:layout_marginEnd="10dp" android:background="#999999" />
 

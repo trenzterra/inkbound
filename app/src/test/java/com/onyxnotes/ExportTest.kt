@@ -189,6 +189,31 @@ class ExportTest {
         }
     }
 
+    /** One damaged page must not stop the export (it did, at "page 200 of 1500"). */
+    @Test fun damagedPageDoesNotStopTheExport() {
+        val src = textPdf(250)
+        PDDocument.load(src).use { doc ->
+            val bad = com.tom_roush.pdfbox.pdmodel.common.PDStream(doc)
+            bad.cosObject.setItem(com.tom_roush.pdfbox.cos.COSName.FILTER, com.tom_roush.pdfbox.cos.COSName.FLATE_DECODE)
+            bad.cosObject.createRawOutputStream().use { it.write("definitely not deflate data".toByteArray()) }
+            doc.getPage(199).setContents(bad)
+            doc.save(src)
+        }
+        val nb = importForTest(src)
+        val out = ByteArrayOutputStream()
+        val report = PdfExporter.writeNotebook(ctx, db.getNotebook(nb)!!, out)
+        assertEquals(250, report.pages)
+        // On the device page 200 is re-drawn as a picture by Android's renderer; that renderer
+        // isn't available in tests, so here it ends up in the "couldn't read" list instead.
+        assertEquals(listOf(200), report.copiedAsImage + report.couldNotCopy)
+        assertTrue(report.summary!!.contains("200"))
+        PDDocument.load(out.toByteArray()).use { d ->
+            assertEquals(250, d.numberOfPages)
+            val t = PDFTextStripper().apply { startPage = 201; endPage = 250 }.getText(d)
+            assertTrue(t.contains("Chapter page 201") && t.contains("Chapter page 250"))
+        }
+    }
+
     /** The export's page placement must agree with the link maths used on screen. */
     @Test fun placementMatrixMatchesLinkMaths() {
         val llx = 10f; val lly = 20f; val w = 300f; val h = 500f

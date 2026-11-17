@@ -13,6 +13,9 @@ interface InkInputListener {
 
     /** An eraser gesture (pen eraser end, side button, or eraser tool): packed x,y,pressure triples. */
     fun onEraserPath(points: FloatArray)
+
+    /** A gesture made with the selection tool (a lasso, a tap, or a drag of the selection). */
+    fun onSelectPath(points: FloatArray) {}
 }
 
 /**
@@ -33,6 +36,9 @@ interface InkInput {
 
     /** When true, pen-tip input erases instead of inking (eraser tool selected in the toolbar). */
     fun setEraserTool(enabled: Boolean)
+
+    /** When true, the pen draws a dashed selection lasso instead of ink. */
+    fun setSelectTool(enabled: Boolean)
 
     /** Suspend pen capture, e.g. while a dialog or menu is open over the canvas. */
     fun setPaused(paused: Boolean)
@@ -89,6 +95,8 @@ class GenericInkInput(
     private var color = 0xFF000000.toInt()
     private var widthPx = 3f
     private var eraserTool = false
+    private var selectTool = false
+    private var selecting = false
     private var paused = false
 
     private var points = FloatArray(512)
@@ -101,6 +109,7 @@ class GenericInkInput(
         this.pen = pen; this.color = color; this.widthPx = widthPx
     }
     override fun setEraserTool(enabled: Boolean) { eraserTool = enabled }
+    override fun setSelectTool(enabled: Boolean) { selectTool = enabled }
     override fun setPaused(paused: Boolean) { this.paused = paused }
     override fun redrawSurface(redraw: () -> Unit) = redraw()
     override fun release() {}
@@ -123,6 +132,7 @@ class GenericInkInput(
                 active = true
                 erasing = eraserTool || tool == MotionEvent.TOOL_TYPE_ERASER ||
                     (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+                selecting = selectTool && !erasing
                 add(event.x, event.y, pressureOf(event.pressure, tool))
                 return true
             }
@@ -138,7 +148,11 @@ class GenericInkInput(
                 if (!active) return false
                 active = false
                 val out = points.copyOf(count)
-                if (erasing) listener.onEraserPath(out) else listener.onPenStroke(out)
+                when {
+                    erasing -> listener.onEraserPath(out)
+                    selecting -> listener.onSelectPath(out)
+                    else -> listener.onPenStroke(out)
+                }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -154,8 +168,11 @@ class GenericInkInput(
         val cy = y.coerceIn(area.top.toFloat(), area.bottom.toFloat())
         val lx = points[count - 3]; val ly = points[count - 2]
         add(cx, cy, p)
-        if (erasing) live.drawEraserFeedback(cx, cy)
-        else live.drawLiveSegment(pen, color, widthPx, lx, ly, cx, cy, p)
+        when {
+            erasing -> live.drawEraserFeedback(cx, cy)
+            selecting -> live.drawLiveSegment(PenType.BALLPOINT, 0xFF888888.toInt(), 2f, lx, ly, cx, cy, p)
+            else -> live.drawLiveSegment(pen, color, widthPx, lx, ly, cx, cy, p)
+        }
     }
 
     private fun pressureOf(raw: Float, tool: Int): Float =

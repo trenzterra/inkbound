@@ -93,6 +93,7 @@ class NotebookActions(
             menu.add(0, 3, 0, "New sub-notebook…")
             menu.add(0, 4, 0, "Rename…")
             menu.add(0, 9, 0, "Change date…")
+            menu.add(0, 11, 0, "Move to…")
             if (canReorder && !isFirst) menu.add(0, 5, 0, "Move up")
             if (canReorder && !isLast) menu.add(0, 6, 0, "Move down")
             menu.add(0, 7, 0, if (nb.childCount > 0) "Export as PDF (with sub-notebooks)…" else "Export as PDF…")
@@ -112,6 +113,7 @@ class NotebookActions(
                         activity.lifecycleScope.launch { DbWriter.read { db.setNotebookDate(nb.id, picked) }; onChanged() }
                     }.show()
                     10 -> importPdf(parent = nb)
+                    11 -> moveDialog(nb)
                 }
                 true
             }
@@ -184,6 +186,37 @@ class NotebookActions(
         }
     }
 
+    /**
+     * "Move to…": pick any other notebook or sub-notebook (or the library's top level) to move
+     * [nb] into. Notebooks inside [nb] itself are left out, since it can't go inside itself.
+     */
+    fun moveDialog(nb: Notebook) {
+        activity.lifecycleScope.launch {
+            val all = DbWriter.read { db.tree() }
+            val inside = DbWriter.read { db.subtree(nb).map { it.id }.toSet() }
+            val targets = ArrayList<Pair<String, Long?>>()
+            if (nb.parentId != null) targets += "⌂  Library (top level)" to null
+            for ((t, depth) in all) {
+                if (t.id in inside) continue
+                val here = if (t.id == nb.parentId) "   (currently here)" else ""
+                targets += ("      ".repeat(depth) + (if (depth > 0) "└ " else "") + t.title + here) to t.id
+            }
+            if (targets.isEmpty()) { toast("There's nowhere else to move it yet"); return@launch }
+            AlertDialog.Builder(activity).setTitle("Move “${nb.title}” into…")
+                .setItems(targets.map { it.first }.toTypedArray()) { _, w ->
+                    val target = targets[w].second
+                    if (target == nb.parentId) return@setItems
+                    activity.lifecycleScope.launch {
+                        val ok = DbWriter.read { db.moveNotebookTo(nb.id, target) }
+                        val where = target?.let { id -> all.firstOrNull { it.first.id == id }?.first?.title } ?: "the library"
+                        toast(if (ok) "Moved “${nb.title}” into $where" else "Can't move a notebook inside itself")
+                        onChanged()
+                    }
+                }
+                .setNegativeButton("Cancel", null).show()
+        }
+    }
+
     /** Lets the user choose how a list is ordered; the choice is remembered under [prefKey]. */
     fun sortDialog(prefKey: String, options: List<NotebookSort>) {
         val current = sortFor(activity, prefKey, options.first())
@@ -200,11 +233,13 @@ class NotebookActions(
         /** Exports [nb] (with sub-notebooks) to [uri], showing page-by-page progress. */
         fun exportWithProgress(activity: AppCompatActivity, nb: Notebook, uri: android.net.Uri, done: () -> Unit = {}) {
             val dialog = AlertDialog.Builder(activity).setMessage("Exporting “${nb.title}”…").setCancelable(false).show()
+            // Long exports: keep the screen (and so the app) awake until done.
+            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity.lifecycleScope.launch {
                 val r = withContext(Dispatchers.IO) {
                     runCatching {
                         var last = 0L
-                        activity.contentResolver.openOutputStream(uri)!!.use { out ->
+                        activity.contentResolver.openOutputStream(uri, "wt")!!.use { out ->
                             PdfExporter.writeNotebook(activity, nb, out) { page, total ->
                                 val now = System.currentTimeMillis()
                                 if (now - last > 700 || page == total) { // e-ink: don't redraw too often
@@ -216,10 +251,16 @@ class NotebookActions(
                     }
                 }
                 dialog.dismiss()
-                r.onSuccess { Toast.makeText(activity, "Exported “${nb.title}”", Toast.LENGTH_LONG).show() }
+                activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                r.onSuccess { report ->
+                    val note = report.summary
+                    if (note == null) Toast.makeText(activity, "Exported “${nb.title}” (${report.pages} pages)", Toast.LENGTH_LONG).show()
+                    else AlertDialog.Builder(activity).setTitle("Exported “${nb.title}”").setMessage(note)
+                        .setPositiveButton("OK", null).show()
+                }
                 r.onFailure { e ->
                     AlertDialog.Builder(activity).setTitle("Export failed")
-                        .setMessage(if (e is OutOfMemoryError) "The device ran out of memory." else (e.message ?: e.javaClass.simpleName))
+                        .setMessage(e.message ?: e.javaClass.simpleName)
                         .setPositiveButton("OK", null).show()
                 }
                 done()
