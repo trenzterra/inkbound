@@ -52,7 +52,7 @@ class BackupActivity : AppCompatActivity() {
         }
     }
 
-    private val pickRestoreFile = registerForActivityResult(Pickers.OpenDocument()) { uri ->
+    private val pickRestoreFile = registerForActivityResult(Pickers.GetFile()) { uri ->
         uri ?: return@registerForActivityResult
         AlertDialog.Builder(this).setTitle("Restore from this backup?")
             .setMessage("Notebooks in the backup are added. If a notebook exists in both, the newer copy is kept. Nothing else is deleted.")
@@ -85,7 +85,7 @@ class BackupActivity : AppCompatActivity() {
         b.includePdfs.isChecked = AutoBackup.includePdfs(this)
         b.includePdfs.setOnCheckedChangeListener { _, on -> AutoBackup.setIncludePdfs(this, on) }
 
-        b.restore.setOnClickListener { pickRestoreFile.launch(arrayOf("*/*")) }
+        b.restore.setOnClickListener { pickRestoreFile.launch("*/*") }
         b.exportPdfs.setOnClickListener { pickExportFolder.launch(null) }
         updateStatus()
     }

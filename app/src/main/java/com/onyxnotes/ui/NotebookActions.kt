@@ -36,7 +36,7 @@ class NotebookActions(
 
     private var importParent: Notebook? = null
 
-    private val importPdf = activity.registerForActivityResult(Pickers.OpenDocument()) { uri ->
+    private val importPdf = activity.registerForActivityResult(Pickers.GetFile()) { uri ->
         uri ?: return@registerForActivityResult
         val parent = importParent
         val dialog = AlertDialog.Builder(activity).setMessage("Importing PDF… (from Google Drive or OneDrive this includes downloading it)").setCancelable(false).show()
@@ -68,7 +68,7 @@ class NotebookActions(
     /** Pick a PDF and import it as a notebook (or as a sub-notebook of [parent]). */
     fun importPdf(parent: Notebook? = null) {
         importParent = parent
-        importPdf.launch(arrayOf("application/pdf"))
+        importPdf.launch("application/pdf")
     }
 
     private val exportPdf = activity.registerForActivityResult(Pickers.CreateDocument("application/pdf")) { uri ->

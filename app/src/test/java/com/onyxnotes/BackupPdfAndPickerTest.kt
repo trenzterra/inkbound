@@ -138,6 +138,17 @@ class BackupPdfAndPickerTest {
         assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, chosen.action)
     }
 
+    /** Import PDF / restore use "get content": the Files picker then lists other apps too. */
+    @Test fun importAndRestoreAskForContentFromAnyApp() {
+        addPicker("com.google.android.documentsui", "com.android.documentsui.picker.PickActivity", Intent.ACTION_GET_CONTENT, "Files")
+        val i = Pickers.GetFile().createIntent(ctx, "application/pdf")
+        assertEquals(Intent.ACTION_GET_CONTENT, i.action)
+        assertEquals("application/pdf", i.type)
+        assertTrue(i.hasCategory(Intent.CATEGORY_OPENABLE))
+        assertFalse(i.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, true))
+        assertEquals("com.google.android.documentsui", i.component?.packageName) // the Files picker, with its sidebar
+    }
+
     @Test fun openAndSaveRequestsUseItToo() {
         addPicker("com.google.android.documentsui", "com.android.documentsui.picker.PickActivity", Intent.ACTION_OPEN_DOCUMENT, "Files")
         val open = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")

@@ -53,6 +53,19 @@ object Pickers {
             preferStandard(context, super.createIntent(context, input))
     }
 
+    /**
+     * Pick a file to read once (import a PDF, restore a backup). Uses "get content", for which
+     * Android's Files picker also lists other apps in its sidebar — file managers, OneDrive,
+     * Google Drive, Photos… — not only storage locations. Input: the MIME type, e.g.
+     * "application/pdf", or any type.
+     */
+    class GetFile : ActivityResultContracts.GetContent() {
+        override fun createIntent(context: Context, input: String): Intent =
+            preferStandard(context, super.createIntent(context, input)
+                .addCategory(Intent.CATEGORY_OPENABLE) // only files that can be read as a stream
+                .putExtra(Intent.EXTRA_LOCAL_ONLY, false)) // cloud files are fine
+    }
+
     class OpenDocument : ActivityResultContracts.OpenDocument() {
         override fun createIntent(context: Context, input: Array<String>): Intent =
             preferStandard(context, super.createIntent(context, input))
