@@ -24,9 +24,30 @@ internal object Http {
     fun form(vararg pairs: Pair<String, String?>): ByteArray = pairs.filter { it.second != null }
         .joinToString("&") { (k, v) -> URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8") }.toByteArray()
 
+    /** A network problem explained in plain words (no connection, blocked, timed out). */
+    class NetworkError(message: String, cause: Throwable) : IOException(message, cause)
+
     fun request(
         method: String, url: String, headers: Map<String, String> = emptyMap(),
         body: ByteArray? = null, bodyOffset: Int = 0, bodyLength: Int = body?.size ?: 0,
+    ): Response = try {
+        send(method, url, headers, body, bodyOffset, bodyLength)
+    } catch (e: java.net.UnknownHostException) {
+        throw NetworkError("Can't reach ${host(url)}. This device seems to be offline, or something on the network " +
+            "(Private DNS, an ad blocker, a VPN, or a Wi-Fi login page) is blocking it. Check Wi-Fi and try again.", e)
+    } catch (e: java.net.ConnectException) {
+        throw NetworkError("Can't connect to ${host(url)}. Check that Wi-Fi is on and working, then try again.", e)
+    } catch (e: java.net.SocketTimeoutException) {
+        throw NetworkError("${host(url)} took too long to answer. The connection may be slow; try again.", e)
+    } catch (e: javax.net.ssl.SSLException) {
+        throw NetworkError("A secure connection to ${host(url)} couldn't be made. If this Wi-Fi needs a login page, open the browser and sign in first.", e)
+    }
+
+    private fun host(url: String) = runCatching { URL(url).host }.getOrDefault(url)
+
+    private fun send(
+        method: String, url: String, headers: Map<String, String>,
+        body: ByteArray?, bodyOffset: Int, bodyLength: Int,
     ): Response {
         val c = URL(url).openConnection() as HttpURLConnection
         try {

@@ -142,6 +142,12 @@ class CloudBackupTest {
         assertFalse(acc.isConnected)
     }
 
+    @Test fun offlineDevicesGetAPlainExplanation() {
+        OneDriveAccount.loginBase = "http://no-such-host.invalid" // plain HTTP: bypasses this sandbox's HTTPS proxy, like a phone with no DNS
+        val e = runCatching { OneDriveAccount(ctx).startSignIn() }.exceptionOrNull()!!
+        assertTrue(e.message, e.message!!.contains("Can't reach no-such-host.invalid") && e.message!!.contains("Wi-Fi"))
+    }
+
     // ------------------------------------------------------------------ uploads
 
     private fun bigFile(mb: Int) = File(ctx.cacheDir, "big-$mb.zip").apply { writeBytes(Random(1).nextBytes(mb * 1024 * 1024 + 123)) }
