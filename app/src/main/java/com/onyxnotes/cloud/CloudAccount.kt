@@ -54,15 +54,34 @@ abstract class CloudAccount(protected val context: Context) {
     }
 
     /** Step 2: wait until the user has entered the code (or it expires). */
+    /**
+     * Asks a waiting [finishSignIn] to check right away (e.g. when the user comes back from the
+     * browser) instead of waiting for the next interval.
+     */
+    fun checkNow() { pollNow = true }
+    @Volatile private var pollNow = false
+
     suspend fun finishSignIn(code: DeviceCode) {
         var interval = code.intervalSec.coerceAtLeast(1)
         val deadline = System.currentTimeMillis() + code.expiresInSec * 1000L
+        var networkProblem: java.io.IOException? = null
         while (System.currentTimeMillis() < deadline) {
-            delay(interval * 1000L)
-            val r = Http.request("POST", tokenUrl, mapOf("Content-Type" to "application/x-www-form-urlencoded"), Http.form(
-                "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
-                "client_id" to clientId, "client_secret" to clientSecret, "device_code" to code.deviceCode,
-            ))
+            // Wait for the interval, or less if asked to check now.
+            val until = System.currentTimeMillis() + interval * 1000L
+            while (System.currentTimeMillis() < until && !pollNow) delay(200)
+            pollNow = false
+            val r = try {
+                Http.request("POST", tokenUrl, mapOf("Content-Type" to "application/x-www-form-urlencoded"), Http.form(
+                    "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
+                    "client_id" to clientId, "client_secret" to clientSecret, "device_code" to code.deviceCode,
+                ))
+            } catch (e: java.io.IOException) {
+                // While you're in the browser, the device may cut this app's network (Boox does this
+                // for apps in the background). That's not a failed sign-in: keep checking.
+                networkProblem = e
+                continue
+            }
+            networkProblem = null
             if (r.ok) { saveTokens(r.json()); onConnected(); return }
             when (r.json().optString("error")) {
                 "authorization_pending" -> continue
@@ -72,6 +91,7 @@ abstract class CloudAccount(protected val context: Context) {
                 else -> throw Http.HttpError(r.code, r.body, "Signing in")
             }
         }
+        networkProblem?.let { throw IllegalStateException("OnyxNotes couldn't reach $displayName while waiting for you to sign in. ${it.message}", it) }
         throw IllegalStateException("The code expired before it was entered. Please try again.")
     }
 

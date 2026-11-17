@@ -142,6 +142,56 @@ class CloudBackupTest {
         assertFalse(acc.isConnected)
     }
 
+    /** Reported bug: coming back from the browser, the first check hit a cut network and sign-in failed. */
+    @Test fun signInSurvivesNetworkDropsWhileTheUserIsInTheBrowser() {
+        var polls = 0
+        handler = { r, _ ->
+            when (r.path) {
+                "/ms/consumers/oauth2/v2.0/devicecode" -> json(200, JSONObject().put("user_code", "C").put("device_code", "D")
+                    .put("verification_uri", "https://microsoft.com/devicelogin").put("interval", 1).put("expires_in", 60))
+                "/ms/consumers/oauth2/v2.0/token" -> when (++polls) {
+                    1, 2 -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) // network cut
+                    3 -> json(400, JSONObject().put("error", "authorization_pending"))
+                    else -> json(200, JSONObject().put("access_token", "AT").put("refresh_token", "RT").put("expires_in", 3600))
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val acc = OneDriveAccount(ctx)
+        runBlocking { acc.finishSignIn(acc.startSignIn()) }
+        assertTrue(acc.isConnected)
+        assertTrue(polls >= 4)
+    }
+
+    @Test fun checkNowSkipsTheWait() {
+        handler = { r, _ ->
+            when (r.path) {
+                "/ms/consumers/oauth2/v2.0/devicecode" -> json(200, JSONObject().put("user_code", "C").put("device_code", "D")
+                    .put("verification_uri", "https://microsoft.com/devicelogin").put("interval", 30).put("expires_in", 600))
+                else -> json(200, JSONObject().put("access_token", "AT").put("refresh_token", "RT").put("expires_in", 3600))
+            }
+        }
+        val acc = OneDriveAccount(ctx)
+        val code = acc.startSignIn()
+        val t0 = System.currentTimeMillis()
+        Thread { Thread.sleep(300); acc.checkNow() }.start()
+        runBlocking { acc.finishSignIn(code) }
+        assertTrue("didn't wait the full 30 s", System.currentTimeMillis() - t0 < 5_000)
+    }
+
+    @Test fun networkThatNeverReturnsGivesAClearMessage() {
+        handler = { r, _ ->
+            when (r.path) {
+                "/ms/consumers/oauth2/v2.0/devicecode" -> json(200, JSONObject().put("user_code", "C").put("device_code", "D")
+                    .put("verification_uri", "https://microsoft.com/devicelogin").put("interval", 1).put("expires_in", 3))
+                else -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+            }
+        }
+        val acc = OneDriveAccount(ctx)
+        val e = runCatching { runBlocking { acc.finishSignIn(acc.startSignIn()) } }.exceptionOrNull()!!
+        assertTrue(e.message, e.message!!.contains("couldn't reach OneDrive while waiting"))
+    }
+
     @Test fun offlineDevicesGetAPlainExplanation() {
         OneDriveAccount.loginBase = "http://no-such-host.invalid" // plain HTTP: bypasses this sandbox's HTTPS proxy, like a phone with no DNS
         val e = runCatching { OneDriveAccount(ctx).startSignIn() }.exceptionOrNull()!!

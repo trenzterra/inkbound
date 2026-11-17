@@ -90,7 +90,11 @@ class BackupActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateStatus()
+        signingIn?.checkNow() // back from the browser: check the sign-in straight away
     }
+
+    /** The account whose sign-in code screen is open, if any. */
+    private var signingIn: CloudAccount? = null
 
     private fun updateStatus() {
         val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
@@ -226,8 +230,10 @@ class BackupActivity : AppCompatActivity() {
                 text = "This screen closes by itself once you've signed in."; textSize = 13f; setTextColor(android.graphics.Color.DKGRAY); setPadding(0, dp(12), 0, 0)
             })
             lateinit var dialog: AlertDialog
+            signingIn = acc
             val job = launch {
                 val r = withContext(Dispatchers.IO) { runCatching { acc.finishSignIn(dc) } }
+                signingIn = null
                 dialog.dismiss()
                 r.onSuccess {
                     toast("${acc.displayName} connected")
