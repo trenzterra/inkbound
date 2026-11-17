@@ -75,7 +75,8 @@ class CloudBackupTest {
     /** Pretends the user already signed in (valid token for an hour). */
     private fun connected(acc: com.onyxnotes.cloud.CloudAccount) {
         ctx.getSharedPreferences("cloud_${acc.id}", Context.MODE_PRIVATE).edit()
-            .putString("access_token", "AT").putString("refresh_token", "RT").putLong("expires_at", System.currentTimeMillis() + 3_600_000).commit()
+            .putString("access_token", "AT").putString("refresh_token", "RT").putLong("expires_at", System.currentTimeMillis() + 3_600_000)
+            .putString("granted_scope", acc.let { if (it is OneDriveAccount) "Files.ReadWrite" else "https://www.googleapis.com/auth/drive.file" }).commit()
     }
 
     // ------------------------------------------------------------------ sign-in
@@ -89,7 +90,8 @@ class CloudBackupTest {
                 "/ms/consumers/oauth2/v2.0/token" -> when (++polls) {
                     1 -> json(400, JSONObject().put("error", "authorization_pending"))
                     2 -> json(400, JSONObject().put("error", "slow_down"))
-                    else -> json(200, JSONObject().put("access_token", "AT").put("refresh_token", "RT").put("expires_in", 3600))
+                    else -> json(200, JSONObject().put("access_token", "AT").put("refresh_token", "RT").put("expires_in", 3600)
+                        .put("scope", "Files.ReadWrite"))
                 }
                 else -> MockResponse().setResponseCode(404)
             }
@@ -314,8 +316,34 @@ class CloudBackupTest {
 
     @Test fun olderOneDriveConnectionsAreAskedToReconnect() {
         val acc = OneDriveAccount(ctx); connected(acc)
-        ctx.getSharedPreferences("cloud_onedrive", Context.MODE_PRIVATE).edit().putString("granted_scope", "Files.ReadWrite.AppFolder offline_access").commit()
+        val prefs = ctx.getSharedPreferences("cloud_onedrive", Context.MODE_PRIVATE)
+        assertFalse(acc.needsReconnect)
+        prefs.edit().putString("granted_scope", "Files.ReadWrite.AppFolder offline_access").commit()
+        assertTrue("app-folder-only access", acc.needsReconnect)
+        prefs.edit().remove("granted_scope").commit()
+        assertTrue("reported bug: connections from before this check have no record", acc.needsReconnect)
+    }
+
+    /** Reported: "Choose folder" showed nothing and "New folder" gave 403. */
+    @Test fun forbiddenFolderAccessAsksToConnectAgain() {
+        val acc = OneDriveAccount(ctx); connected(acc)
+        handler = { _, _ -> json(403, JSONObject().put("error", JSONObject().put("code", "accessDenied").put("message", "Access denied"))) }
+        val e = runCatching { acc.listFolders(acc.rootId()) }.exceptionOrNull()!!
+        assertTrue(e.message, e.message!!.contains("Connect again"))
         assertTrue(acc.needsReconnect)
+    }
+
+    @Test fun grantedAccessIsReadFromTheTokenReply() {
+        val acc = OneDriveAccount(ctx)
+        ctx.getSharedPreferences("cloud_onedrive", Context.MODE_PRIVATE).edit()
+            .putString("refresh_token", "RT").putLong("expires_at", 0).commit()
+        handler = { _, _ -> json(200, JSONObject().put("access_token", "A").put("expires_in", 3600).put("scope", "Files.ReadWrite.AppFolder")) }
+        acc.accessToken()
+        assertTrue("service granted less than asked", acc.needsReconnect)
+        handler = { _, _ -> json(200, JSONObject().put("access_token", "B").put("expires_in", 3600).put("scope", "https://graph.microsoft.com/Files.ReadWrite openid")) }
+        ctx.getSharedPreferences("cloud_onedrive", Context.MODE_PRIVATE).edit().putLong("expires_at", 0).commit()
+        acc.accessToken()
+        assertFalse(acc.needsReconnect)
     }
 
     @Test fun oneDriveRestartsALostUploadSessionOnce() {

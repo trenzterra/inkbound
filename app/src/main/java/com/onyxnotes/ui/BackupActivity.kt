@@ -272,6 +272,7 @@ class BackupActivity : AppCompatActivity() {
             val r = withContext(Dispatchers.IO) { runCatching(call) }
             d.dismiss()
             r.onSuccess(then).onFailure { e ->
+                updateStatus() // e.g. shows "Connect again…" after a refusal
                 AlertDialog.Builder(this@BackupActivity).setTitle("Something went wrong")
                     .setMessage(e.message ?: e.javaClass.simpleName).setPositiveButton("OK", null).show()
             }

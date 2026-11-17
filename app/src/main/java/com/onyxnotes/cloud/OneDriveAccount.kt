@@ -44,8 +44,16 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
 
     fun setFolder(id: String, path: String) = prefs.edit().putString("folder_id", id).putString("folder_path", path).apply()
 
+    /** 403 here means the connection only has the old, app-folder-only access. */
+    private fun denied(r: Http.Response): Nothing {
+        markNeedsReconnect()
+        throw IllegalStateException("OneDrive refused access to your folders. This connection was made with an older version of OnyxNotes " +
+            "that could only use its own app folder. Tap “Connect again…” on the backup screen and approve access to your files.")
+    }
+
     fun rootId(): String {
         val r = Http.request("GET", "$graphBase/me/drive/root?\$select=id", auth())
+        if (r.code == 403) denied(r)
         if (!r.ok) throw Http.HttpError(r.code, r.body, "Opening your OneDrive")
         return r.json().getString("id")
     }
@@ -56,6 +64,7 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
         var url: String? = "$graphBase/me/drive/items/$parentId/children?\$top=200&\$select=id,name,folder"
         while (url != null && out.size < 2000) {
             val r = Http.request("GET", url, auth())
+            if (r.code == 403) denied(r)
             if (!r.ok) throw Http.HttpError(r.code, r.body, "Listing OneDrive folders")
             val j = r.json()
             val items = j.getJSONArray("value")
@@ -68,6 +77,7 @@ class OneDriveAccount(context: Context) : CloudAccount(context) {
     fun createFolder(parentId: String, name: String): Folder {
         val r = Http.request("POST", "$graphBase/me/drive/items/$parentId/children", auth() + ("Content-Type" to "application/json"),
             JSONObject().put("name", name).put("folder", JSONObject()).put("@microsoft.graph.conflictBehavior", "rename").toString().toByteArray())
+        if (r.code == 403) denied(r)
         if (!r.ok) throw Http.HttpError(r.code, r.body, "Creating a OneDrive folder")
         return r.json().let { Folder(it.getString("id"), it.getString("name")) }
     }

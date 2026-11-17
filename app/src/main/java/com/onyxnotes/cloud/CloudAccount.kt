@@ -26,8 +26,21 @@ abstract class CloudAccount(protected val context: Context) {
     val isConfigured get() = !clientId.isNullOrBlank()
     val isConnected get() = prefs.getString("refresh_token", null) != null
 
-    /** Connected, but with an older, narrower permission: connect again to use new features. */
-    val needsReconnect get() = isConnected && prefs.getString("granted_scope", scope) != scope
+    /**
+     * Connected, but without all the access OnyxNotes now needs (e.g. connected with an older
+     * version, or the service granted less): connect again. Connections that never recorded what
+     * was granted count as outdated.
+     */
+    val needsReconnect: Boolean get() {
+        if (!isConnected) return false
+        val granted = prefs.getString("granted_scope", null)?.lowercase()?.split(' ')?.toSet() ?: return true
+        // Services may answer "Files.ReadWrite" or "https://graph.microsoft.com/Files.ReadWrite".
+        fun has(req: String) = granted.any { it == req || it.endsWith("/$req") || req.endsWith("/$it") }
+        return scope.lowercase().split(' ').filter { it != "offline_access" }.any { !has(it) }
+    }
+
+    /** The service refused an action for lack of access: ask for a fresh connection. */
+    fun markNeedsReconnect() = prefs.edit().putString("granted_scope", "").apply()
 
     fun lastUpload(): Long = prefs.getLong("last_ok", 0)
     fun lastError(): String? = prefs.getString("last_error", null)
@@ -87,7 +100,6 @@ abstract class CloudAccount(protected val context: Context) {
             networkProblem = null
             if (r.ok) {
                 saveTokens(r.json())
-                prefs.edit().putString("granted_scope", scope).commit()
                 onConnected(); return
             }
             when (r.json().optString("error")) {
@@ -110,6 +122,8 @@ abstract class CloudAccount(protected val context: Context) {
             putString("access_token", j.getString("access_token"))
             putLong("expires_at", System.currentTimeMillis() + (j.optLong("expires_in", 3600) - 120) * 1000)
             j.optString("refresh_token").takeIf { it.isNotEmpty() }?.let { putString("refresh_token", it) }
+            // What the service actually granted (both Microsoft and Google report it).
+            putString("granted_scope", j.optString("scope").ifEmpty { scope })
         }.commit()
     }
 
