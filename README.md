@@ -43,14 +43,21 @@ export, and automatic backup to OneDrive or Google Drive.
 
 ### Setting up OneDrive / Google Drive backup
 
-1. Install **OneDrive** and/or **Google Drive** from the Play Store and sign in. (On Boox, enable
-   Google Play under *Settings → Apps → Enable Google Play* if you haven't already.)
-2. In OnyxNotes: **Backup & export → Choose cloud backup file (OneDrive / Google Drive)…**
-3. In the system file picker, tap ☰ (top left), pick **OneDrive** or **Drive**, choose a folder and
-   save. If they don't appear, tap **Don't see Google Drive or OneDrive? Check this device…** — it
-   tells you what's missing. **Upload backup to Google Drive / OneDrive** always works when the apps
-   are installed, because it hands the backup straight to the app. OnyxNotes remembers the file and overwrites it on every automatic backup. The cloud app
-   keeps the version history.
+**OneDrive.** The OneDrive app never appears in Android's file picker when an app saves a *new*
+file (on every Android device), only when opening an *existing* one. So OnyxNotes sets it up in two
+steps: **Backup & export → Set up automatic OneDrive backup…** opens OneDrive's own upload screen
+with a backup called `OnyxNotes-backup.onyxnotes.zip`. Upload it (e.g. into a new "OnyxNotes"
+folder), tap **Continue**, and pick that file (☰ → OneDrive). OnyxNotes immediately updates and
+re-reads the file to prove the link works, then updates it with every automatic backup; OneDrive
+keeps the earlier versions.
+
+**Google Drive (and others).** **Choose a new cloud backup file…**, tap ☰ in the picker, choose
+Drive, pick a folder and save.
+
+**Either way:** **Upload backup to Google Drive / OneDrive…** sends a backup straight to the app at
+any time, and **Also copy each backup into a folder…** keeps an always-current backup in a folder
+of your choice, for a sync app (e.g. one that syncs a folder with OneDrive) to upload.
+**Don't see Google Drive or OneDrive? Check this device…** explains what's missing.
 
 No passwords or API keys are stored in OnyxNotes. Access goes through Android's storage framework.
 

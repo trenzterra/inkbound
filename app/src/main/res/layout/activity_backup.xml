@@ -67,9 +67,13 @@
                 android:text="Also save every notebook as PDF inside each backup (readable without OnyxNotes; larger backups)"
                 android:textSize="16sp" />
 
-            <TextView android:id="@+id/chooseCloud" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Choose cloud backup file (OneDrive / Google Drive)…" />
+            <TextView android:id="@+id/setupOneDrive" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Set up automatic OneDrive backup…" />
+            <TextView android:id="@+id/chooseCloud" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Choose a new cloud backup file (Google Drive, Dropbox…)…" />
+            <TextView android:id="@+id/linkExisting" style="@style/ActionButton" android:text="Use a backup file already in the cloud…" />
             <TextView android:id="@+id/cloudHelp" style="@style/ActionButton" android:text="Don't see Google Drive or OneDrive? Check this device…" />
             <TextView android:id="@+id/stopCloud" style="@style/ActionButton" android:text="Stop backing up to the cloud" />
+            <TextView android:id="@+id/chooseFolder" style="@style/ActionButton" android:text="Also copy each backup into a folder… (e.g. one a sync app uploads)" />
+            <TextView android:id="@+id/stopFolder" style="@style/ActionButton" android:text="Stop copying into the folder" />
             <TextView android:id="@+id/backupNow" style="@style/ActionButton" android:text="Back up now" />
 
             <TextView

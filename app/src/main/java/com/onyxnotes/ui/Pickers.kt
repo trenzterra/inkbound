@@ -61,6 +61,18 @@ object Pickers {
             preferStandard(context, super.createIntent(context, input))
     }
 
+    /**
+     * Pick an *existing* file to keep updating (asks for lasting read + write access). OneDrive only
+     * appears in pickers for existing files, never for saving new ones.
+     */
+    class OpenDocumentForWriting : ActivityResultContracts.OpenDocument() {
+        override fun createIntent(context: Context, input: Array<String>): Intent =
+            preferStandard(context, super.createIntent(context, input)).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+    }
+
     class OpenDocumentTree : ActivityResultContracts.OpenDocumentTree() {
         override fun createIntent(context: Context, input: Uri?): Intent =
             preferStandard(context, super.createIntent(context, input))

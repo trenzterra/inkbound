@@ -88,6 +88,69 @@ class BackupActivity : AppCompatActivity() {
         }
     }
 
+    // ---- OneDrive: upload once through OneDrive's own screen, then link that existing file.
+
+    private val oneDriveUpload = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {
+        AlertDialog.Builder(this).setTitle("Step 2 of 2: link the uploaded file")
+            .setMessage("When OneDrive has finished uploading, tap Continue. In the file picker, tap ☰ (top left), " +
+                "open OneDrive and choose “${AutoBackup.FOLDER_FILE_NAME}” in the folder you uploaded it to.\n\n" +
+                "OnyxNotes will then update that file with every automatic backup.")
+            .setPositiveButton("Continue") { _, _ -> linkExisting.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private val linkExisting = registerForActivityResult(Pickers.OpenDocumentForWriting()) { uri ->
+        uri ?: return@registerForActivityResult
+        val name = displayName(uri)
+        AutoBackup.setCloudTarget(this, uri, name)
+        checkWork("Linking “${name ?: "file"}”…") {
+            // Prove it works now: write a fresh backup into the file and read it back.
+            val r = AutoBackup.runBackup(this, force = true)
+            if (r.isFailure) {
+                AutoBackup.clearCloudTarget(this)
+                throw IllegalStateException(
+                    "This storage app didn't let OnyxNotes update the file, so automatic cloud backup can't use it. " +
+                        "You can still use “Upload backup to OneDrive…” any time, or a backup folder with a sync app.\n\n" +
+                        "(${r.exceptionOrNull()?.message})"
+                )
+            }
+            contentResolver.openInputStream(uri)!!.use { BackupManager.check(this, it) }
+        }
+    }
+
+    private val backupFolder = registerForActivityResult(Pickers.OpenDocumentTree()) { uri ->
+        uri ?: return@registerForActivityResult
+        AutoBackup.setFolderTarget(this, uri)
+        work("Backing up into the folder…") { AutoBackup.runBackup(this, force = true).getOrThrow() }
+    }
+
+    /** Step 1 of the OneDrive set-up: a backup under a fixed name, handed to OneDrive's upload screen. */
+    private fun setUpOneDrive() {
+        AlertDialog.Builder(this).setTitle("Step 1 of 2: upload to OneDrive")
+            .setMessage("OneDrive can't be chosen when an app saves a new file (that's how the OneDrive app works on every Android device), " +
+                "but it can be chosen for a file that's already there.\n\nOneDrive will now open with a backup called " +
+                "“${AutoBackup.FOLDER_FILE_NAME}”. Pick a folder (for example a new “OnyxNotes” folder) and upload it.")
+            .setPositiveButton("Open OneDrive") { _, _ ->
+                work("Preparing backup…") {
+                    val dir = File(cacheDir, "share").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                    val f = File(dir, AutoBackup.FOLDER_FILE_NAME)
+                    f.outputStream().use { BackupManager.writeBackup(this, it, AutoBackup.includePdfs(this)) }
+                    val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+                    withContext(Dispatchers.Main) {
+                        oneDriveUpload.launch(Intent(Intent.ACTION_SEND).apply {
+                            type = BackupManager.MIME
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = android.content.ClipData.newRawUri(f.name, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            setPackage(Pickers.ONEDRIVE_PACKAGE)
+                        })
+                    }
+                    null
+                }
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private val cloudTarget = registerForActivityResult(Pickers.CreateDocument(BackupManager.MIME)) { uri ->
         uri ?: return@registerForActivityResult
         AutoBackup.setCloudTarget(this, uri, displayName(uri))
@@ -107,6 +170,10 @@ class BackupActivity : AppCompatActivity() {
         b.uploadDrive.setOnClickListener { shareBackup(Pickers.DRIVE_PACKAGE) }
         b.uploadOneDrive.setOnClickListener { shareBackup(Pickers.ONEDRIVE_PACKAGE) }
         b.cloudHelp.setOnClickListener { cloudDiagnosis() }
+        b.setupOneDrive.setOnClickListener { setUpOneDrive() }
+        b.linkExisting.setOnClickListener { linkExisting.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+        b.chooseFolder.setOnClickListener { backupFolder.launch(null) }
+        b.stopFolder.setOnClickListener { AutoBackup.clearFolderTarget(this); updateStatus() }
         b.includePdfs.isChecked = AutoBackup.includePdfs(this)
         b.includePdfs.setOnCheckedChangeListener { _, on -> AutoBackup.setIncludePdfs(this, on) }
         b.restore.setOnClickListener { restoreFile.launch(arrayOf("*/*")) }
@@ -131,19 +198,28 @@ class BackupActivity : AppCompatActivity() {
             append("Last backup: ${if (last == 0L) "never" else fmt.format(Date(last))}\n")
             AutoBackup.lastError(this@BackupActivity)?.let { append("Last error: $it\n") }
             append("Cloud file: ${cloud ?: "not set"}\n")
+            append("Backup folder: ${AutoBackup.folderUri(this@BackupActivity)?.let { android.net.Uri.decode(it.lastPathSegment ?: "") } ?: "not set"}\n")
             append("Local copies (last ${AutoBackup.LOCAL_KEEP}): ${AutoBackup.localBackupDir(this@BackupActivity).absolutePath}")
         }
         b.interval.text = "Every ${AutoBackup.intervalHours(this)} hours"
         b.interval.isEnabled = AutoBackup.isEnabled(this)
         b.stopCloud.isEnabled = AutoBackup.cloudUri(this) != null
         b.uploadDrive.visibility = if (Pickers.isInstalled(this, Pickers.DRIVE_PACKAGE)) android.view.View.VISIBLE else android.view.View.GONE
-        b.uploadOneDrive.visibility = if (Pickers.isInstalled(this, Pickers.ONEDRIVE_PACKAGE)) android.view.View.VISIBLE else android.view.View.GONE
+        val oneDrive = Pickers.isInstalled(this, Pickers.ONEDRIVE_PACKAGE)
+        b.uploadOneDrive.visibility = if (oneDrive) android.view.View.VISIBLE else android.view.View.GONE
+        b.setupOneDrive.visibility = if (oneDrive) android.view.View.VISIBLE else android.view.View.GONE
+        b.stopFolder.isEnabled = AutoBackup.folderUri(this) != null
     }
 
     /** Explains, for this device, why Drive / OneDrive may not appear in the file picker. */
     private fun cloudDiagnosis() {
         val providers = Pickers.storageProviders(this)
         fun line(name: String, pkg: String): String {
+            if (pkg == Pickers.ONEDRIVE_PACKAGE && Pickers.isInstalled(this, pkg)) {
+                return "• OneDrive is installed. Its app never appears when another app saves a NEW file (on every Android device), " +
+                    "only when opening an existing one. Use “Set up automatic OneDrive backup” — it uploads once through OneDrive, " +
+                    "then links that file."
+            }
             val installed = Pickers.isInstalled(this, pkg)
             val provides = providers.any { it.second == pkg }
             return when {

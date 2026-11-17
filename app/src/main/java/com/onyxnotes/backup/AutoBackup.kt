@@ -30,6 +30,7 @@ object AutoBackup {
     private const val PREFS = "backup"
     private const val KEY_CLOUD_URI = "cloud_uri"
     private const val KEY_CLOUD_NAME = "cloud_name"
+    private const val KEY_FOLDER_URI = "folder_uri"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_INTERVAL_H = "interval_hours"
     private const val KEY_LAST_OK = "last_ok"
@@ -109,7 +110,7 @@ object AutoBackup {
     }
 
     private fun constraints(c: Context) = Constraints.Builder()
-        .setRequiredNetworkType(if (cloudUri(c) != null) NetworkType.CONNECTED else NetworkType.NOT_REQUIRED)
+        .setRequiredNetworkType(if (cloudUri(c) != null) NetworkType.CONNECTED else NetworkType.NOT_REQUIRED) // folder copies work offline
         .build()
 
     /**
@@ -134,18 +135,64 @@ object AutoBackup {
 
             // 2) Cloud copy (OneDrive / Google Drive / any provider the user picked).
             val cloud = cloudUri(c)
-            if (cloud != null) {
-                val out = c.contentResolver.openOutputStream(cloud, "wt")
-                    ?: throw IllegalStateException("Cloud location is not writable")
-                out.use { o -> local.inputStream().use { it.copyTo(o) } }
+            if (cloud != null) overwrite(c, cloud, local)
+
+            // 3) Copy in a folder you chose (e.g. one a sync app uploads to OneDrive).
+            val folder = folderUri(c)
+            if (folder != null) {
+                val dirDoc = androidx.documentfile.provider.DocumentFile.fromTreeUri(c, folder)
+                    ?: throw IllegalStateException("The backup folder is no longer available")
+                val target = dirDoc.findFile(FOLDER_FILE_NAME) ?: dirDoc.createFile(BackupManager.MIME, FOLDER_FILE_NAME)
+                    ?: throw IllegalStateException("Can't create a file in the backup folder")
+                overwrite(c, target.uri, local)
             }
             p.edit().putLong(KEY_LAST_OK, System.currentTimeMillis()).remove(KEY_LAST_ERROR)
                 .putLong(KEY_LAST_DATA_STAMP, stamp).apply()
-            Result.success(if (cloud != null) "Backed up locally and to ${cloudName(c) ?: "cloud"}" else "Backed up locally")
+            val where = listOfNotNull("locally", cloud?.let { cloudName(c) ?: "the cloud" }, folder?.let { "the backup folder" })
+            Result.success("Backed up " + where.joinToString(", ").replace(Regex(", ([^,]*)$"), " and $1"))
         } catch (t: Throwable) {
             p.edit().putString(KEY_LAST_ERROR, "${t.javaClass.simpleName}: ${t.message}").apply()
             Result.failure(t)
         }
+    }
+
+    /** Single, always-current file kept in the backup folder (sync apps upload it; OneDrive keeps versions). */
+    const val FOLDER_FILE_NAME = "OnyxNotes-backup.onyxnotes.zip"
+
+    fun folderUri(c: Context): Uri? = prefs(c).getString(KEY_FOLDER_URI, null)?.let(Uri::parse)
+
+    fun setFolderTarget(c: Context, uri: Uri) {
+        runCatching {
+            c.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        prefs(c).edit().putString(KEY_FOLDER_URI, uri.toString()).remove(KEY_LAST_DATA_STAMP).apply()
+        schedule(c)
+    }
+
+    fun clearFolderTarget(c: Context) {
+        folderUri(c)?.let { u -> runCatching { c.contentResolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } }
+        prefs(c).edit().remove(KEY_FOLDER_URI).apply()
+        schedule(c)
+    }
+
+    /**
+     * Replaces the content of [target] with [source]. Storage apps differ in which write modes they
+     * accept, so the truncating modes are tried in turn (never plain "w", which can leave old bytes
+     * at the end of a shorter file).
+     */
+    fun overwrite(c: Context, target: Uri, source: File) {
+        var last: Throwable? = null
+        for (mode in listOf("wt", "rwt")) {
+            try {
+                val out = c.contentResolver.openOutputStream(target, mode) ?: continue
+                out.use { o -> source.inputStream().use { it.copyTo(o) } }
+                return
+            } catch (t: Throwable) {
+                last = t
+            }
+        }
+        throw IllegalStateException("The storage app didn't let OnyxNotes update “${target.lastPathSegment}”" +
+            (last?.message?.let { " ($it)" } ?: ""), last)
     }
 
     /** Cheap fingerprint of the library: changes whenever anything is edited. */
