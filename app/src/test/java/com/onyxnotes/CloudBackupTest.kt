@@ -1,0 +1,252 @@
+package com.onyxnotes
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.onyxnotes.backup.AutoBackup
+import com.onyxnotes.backup.BackupManager
+import com.onyxnotes.cloud.CloudSetup
+import com.onyxnotes.cloud.GoogleDriveAccount
+import com.onyxnotes.cloud.OneDriveAccount
+import com.onyxnotes.data.NotesDatabase
+import com.onyxnotes.data.PageTemplate
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Collections
+import kotlin.random.Random
+
+/**
+ * Google's and Microsoft's servers can't be reached from tests, so a local server plays them,
+ * following their documented request/response formats.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], application = android.app.Application::class)
+class CloudBackupTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val server = MockWebServer()
+    private val requests = Collections.synchronizedList(ArrayList<Pair<RecordedRequest, ByteArray>>())
+    private var handler: (RecordedRequest, ByteArray) -> MockResponse = { _, _ -> MockResponse().setResponseCode(404) }
+
+    @Before fun start() {
+        WorkManagerTestInitHelper.initializeTestWorkManager(ctx)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readByteArray()
+                requests += request to body
+                return handler(request, body)
+            }
+        }
+        server.start()
+        val base = server.url("/").toString().trimEnd('/')
+        OneDriveAccount.loginBase = "$base/ms"; OneDriveAccount.graphBase = "$base/graph"
+        GoogleDriveAccount.oauthBase = "$base/goauth"; GoogleDriveAccount.driveBase = "$base/drive"; GoogleDriveAccount.uploadBase = "$base/upload"
+        com.onyxnotes.cloud.retryDelayMs = 1
+        CloudSetup.setOneDrive(ctx, "ms-client-id")
+        CloudSetup.setGoogle(ctx, "g-client-id.apps.googleusercontent.com", "g-secret")
+        ctx.getSharedPreferences("backup", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @After fun stop() {
+        server.shutdown()
+        CloudSetup.accounts(ctx).forEach { it.disconnect() }
+        NotesDatabase.get(ctx).writableDatabase.execSQL("DELETE FROM notebooks")
+    }
+
+    private fun json(code: Int, j: Any) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(j.toString())
+    private fun form(body: ByteArray) = body.decodeToString().split("&").associate { val (k, v) = it.split("="); k to java.net.URLDecoder.decode(v, "UTF-8") }
+
+    /** Pretends the user already signed in (valid token for an hour). */
+    private fun connected(acc: com.onyxnotes.cloud.CloudAccount) {
+        ctx.getSharedPreferences("cloud_${acc.id}", Context.MODE_PRIVATE).edit()
+            .putString("access_token", "AT").putString("refresh_token", "RT").putLong("expires_at", System.currentTimeMillis() + 3_600_000).commit()
+    }
+
+    // ------------------------------------------------------------------ sign-in
+
+    @Test fun signInWithACode() {
+        var polls = 0
+        handler = { r, body ->
+            when (r.path) {
+                "/ms/consumers/oauth2/v2.0/devicecode" -> json(200, JSONObject().put("user_code", "ABCD-1234").put("device_code", "DEV")
+                    .put("verification_uri", "https://microsoft.com/devicelogin").put("interval", 1).put("expires_in", 60))
+                "/ms/consumers/oauth2/v2.0/token" -> when (++polls) {
+                    1 -> json(400, JSONObject().put("error", "authorization_pending"))
+                    2 -> json(400, JSONObject().put("error", "slow_down"))
+                    else -> json(200, JSONObject().put("access_token", "AT").put("refresh_token", "RT").put("expires_in", 3600))
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val acc = OneDriveAccount(ctx)
+        val code = acc.startSignIn()
+        assertEquals("ABCD-1234", code.userCode)
+        assertEquals("https://microsoft.com/devicelogin", code.verificationUrl)
+        val start = form(requests.first().second)
+        assertEquals("ms-client-id", start["client_id"]); assertEquals("Files.ReadWrite.AppFolder offline_access", start["scope"])
+        runBlocking { acc.finishSignIn(code) }
+        assertTrue(acc.isConnected)
+        val poll = form(requests.last().second)
+        assertEquals("urn:ietf:params:oauth:grant-type:device_code", poll["grant_type"]); assertEquals("DEV", poll["device_code"])
+        assertEquals("AT", acc.accessToken())
+    }
+
+    @Test fun googleSignInSendsSecretAndUsesItsUrlSpelling() {
+        handler = { r, _ ->
+            when (r.path) {
+                "/goauth/device/code" -> json(200, JSONObject().put("user_code", "GGG-HHH").put("device_code", "D")
+                    .put("verification_url", "https://www.google.com/device").put("interval", 1).put("expires_in", 60))
+                "/goauth/token" -> json(200, JSONObject().put("access_token", "AT").put("refresh_token", "RT").put("expires_in", 3600))
+                "/drive/files?fields=id" -> json(200, JSONObject().put("id", "FOLDER"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val acc = GoogleDriveAccount(ctx)
+        val code = acc.startSignIn()
+        assertEquals("https://www.google.com/device", code.verificationUrl)
+        assertEquals("https://www.googleapis.com/auth/drive.file", form(requests.first().second)["scope"])
+        runBlocking { acc.finishSignIn(code) }
+        val tokenReq = form(requests.first { it.first.path == "/goauth/token" }.second)
+        assertEquals("g-secret", tokenReq["client_secret"])
+        assertEquals("FOLDER", acc.folderId()) // backup folder created on connect
+    }
+
+    @Test fun expiredTokensAreRefreshedAndRevokedSignInsDisconnect() {
+        val acc = OneDriveAccount(ctx)
+        ctx.getSharedPreferences("cloud_onedrive", Context.MODE_PRIVATE).edit()
+            .putString("access_token", "OLD").putString("refresh_token", "RT").putLong("expires_at", 0).commit()
+        handler = { _, _ -> json(200, JSONObject().put("access_token", "NEW").put("refresh_token", "RT2").put("expires_in", 3600)) }
+        assertEquals("NEW", acc.accessToken())
+        assertEquals("refresh_token", form(requests.last().second)["grant_type"])
+
+        ctx.getSharedPreferences("cloud_onedrive", Context.MODE_PRIVATE).edit().putLong("expires_at", 0).commit()
+        handler = { _, _ -> json(400, JSONObject().put("error", "invalid_grant")) }
+        val r = runCatching { acc.accessToken() }
+        assertTrue(r.exceptionOrNull()!!.message!!.contains("connect again"))
+        assertFalse(acc.isConnected)
+    }
+
+    // ------------------------------------------------------------------ uploads
+
+    private fun bigFile(mb: Int) = File(ctx.cacheDir, "big-$mb.zip").apply { writeBytes(Random(1).nextBytes(mb * 1024 * 1024 + 123)) }
+
+    @Test fun oneDriveUploadsLargeFilesInChunksAndPrunes() {
+        val acc = OneDriveAccount(ctx); connected(acc)
+        val received = ByteArrayOutputStream()
+        handler = { r, body ->
+            when {
+                r.path!!.endsWith(":/createUploadSession") -> json(200, JSONObject().put("uploadUrl", server.url("/session/1").toString()))
+                r.path == "/session/1" -> { received.write(body); json(if (received.size() < 12 * 1024 * 1024) 202 else 201, JSONObject()) }
+                r.path!!.startsWith("/graph/me/drive/special/approot/children") -> json(200, JSONObject().put("value", JSONArray().apply {
+                    for (d in 10..22) put(JSONObject().put("id", "id$d").put("name", "OnyxNotes-backup-2026-01-${d}_0900.onyxnotes.zip"))
+                    put(JSONObject().put("id", "other").put("name", "my-other-file.pdf"))
+                }))
+                r.method == "DELETE" -> MockResponse().setResponseCode(204)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val f = bigFile(12)
+        acc.upload(f, "OnyxNotes-backup-x.onyxnotes.zip")
+        assertTrue("uploaded intact", received.toByteArray().contentEquals(f.readBytes()))
+        val chunks = requests.filter { it.first.path == "/session/1" }
+        assertEquals(2, chunks.size)
+        assertEquals("bytes 0-10485759/${f.length()}", chunks[0].first.getHeader("Content-Range"))
+        assertNull("no token sent to the upload URL", chunks[0].first.getHeader("Authorization"))
+        assertEquals("Bearer AT", requests.first().first.getHeader("Authorization"))
+
+        acc.prune(10)
+        val deleted = requests.filter { it.first.method == "DELETE" }.map { it.first.path!!.substringAfterLast('/') }
+        assertEquals(listOf("id12", "id11", "id10"), deleted) // the three oldest; other files untouched
+    }
+
+    @Test fun oneDriveRetriesAChunkAfterAServerHiccup() {
+        val acc = OneDriveAccount(ctx); connected(acc)
+        var failures = 1
+        handler = { r, _ ->
+            when {
+                r.path!!.endsWith(":/createUploadSession") -> json(200, JSONObject().put("uploadUrl", server.url("/s").toString()))
+                r.path == "/s" -> if (failures-- > 0) MockResponse().setResponseCode(503) else json(201, JSONObject())
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        acc.upload(bigFile(5), "OnyxNotes-backup-y.onyxnotes.zip")
+        assertEquals(2, requests.count { it.first.path == "/s" })
+    }
+
+    @Test fun googleResumableUploadIntoItsFolder() {
+        val acc = GoogleDriveAccount(ctx); connected(acc)
+        val received = ByteArrayOutputStream()
+        handler = { r, body ->
+            when {
+                r.path == "/drive/files?fields=id" -> json(200, JSONObject().put("id", "FOLDER"))
+                r.path!!.startsWith("/upload/files?uploadType=resumable") ->
+                    MockResponse().setResponseCode(200).setHeader("Location", server.url("/resumable/abc").toString())
+                r.path == "/resumable/abc" -> { received.write(body); if (received.size() < 12 * 1024 * 1024) MockResponse().setResponseCode(308) else json(200, JSONObject().put("id", "FILE")) }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val f = bigFile(12)
+        acc.upload(f, "OnyxNotes-backup-z.onyxnotes.zip")
+        assertTrue(received.toByteArray().contentEquals(f.readBytes()))
+        val start = requests.first { it.first.path!!.startsWith("/upload/files") }
+        assertEquals(f.length().toString(), start.first.getHeader("X-Upload-Content-Length"))
+        val meta = JSONObject(start.second.decodeToString())
+        assertEquals("OnyxNotes-backup-z.onyxnotes.zip", meta.getString("name"))
+        assertEquals("FOLDER", meta.getJSONArray("parents").getString(0))
+        assertEquals(GoogleDriveAccount.FOLDER_NAME, JSONObject(requests.first().second.decodeToString()).getString("name"))
+    }
+
+    // ------------------------------------------------------------------ automatic backups
+
+    @Test fun automaticBackupUploadsAndRetriesFailedUploadsWithoutNewBackups() {
+        NotesDatabase.get(ctx).createNotebook("Synced", PageTemplate.LINED)
+        val acc = OneDriveAccount(ctx); connected(acc)
+        var down = true
+        val uploaded = ArrayList<String>()
+        handler = { r, body ->
+            when {
+                down -> MockResponse().setResponseCode(503)
+                r.method == "PUT" && r.path!!.endsWith(":/content") -> { uploaded += r.path!!; java.io.File(ctx.cacheDir, "cloud.zip").writeBytes(body); json(201, JSONObject()) }
+                r.path!!.contains("/children") -> json(200, JSONObject().put("value", JSONArray()))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        // Cloud unavailable: the local backup is still made; the upload is reported as failed.
+        val first = runBlocking { AutoBackup.runBackup(ctx) }
+        assertTrue(first.isFailure)
+        assertTrue(first.exceptionOrNull()!!.message!!.contains("will be retried"))
+        assertTrue(AutoBackup.lastSuccess(ctx) > 0)
+        val localCount = AutoBackup.appBackupDir(ctx).listFiles()!!.size
+        assertTrue(acc.lastError() != null)
+
+        // Next run (nothing edited): only the pending upload happens, with the same backup.
+        down = false
+        val second = runBlocking { AutoBackup.runBackup(ctx) }
+        assertTrue(second.exceptionOrNull()?.toString() ?: "", second.isSuccess)
+        assertEquals(1, uploaded.size)
+        assertEquals(localCount, AutoBackup.appBackupDir(ctx).listFiles()!!.size) // no duplicate local backup
+        assertNull(acc.lastError())
+        val check = File(ctx.cacheDir, "cloud.zip").inputStream().use { BackupManager.check(ctx, it) }
+        assertTrue(check.ok); assertEquals(1, check.notebooks)
+
+        // Nothing changed and nothing pending: no upload.
+        assertEquals("No changes since the last backup", runBlocking { AutoBackup.runBackup(ctx) }.getOrThrow())
+        assertEquals(1, uploaded.size)
+    }
+}

@@ -25,7 +25,7 @@ export, and automatic backup to OneDrive or Google Drive.
 | **Page shape** | New pages are the exact shape of the writing area, so there are no side margins. Imported PDF pages take the PDF's shape. ⋮ → *Fit pages to screen* reshapes an existing notebook's handwritten pages (never cutting off writing). |
 | **Never lose a stroke** | Each stroke is saved to the database as soon as the pen lifts. |
 | **PDF export** | Compact, fully vector PDFs. **Imported PDFs you wrote on** are exported by keeping the original file byte for byte and appending only your handwriting (a standard PDF "incremental update"), so a 55 MB, 1,500-page book exports in seconds at about its original size. Its text, links, bookmarks and forms stay exactly as they were, and pages are never re-processed, so damaged pages can't break the export. Inserted handwritten pages and deleted pages are reflected. Other notebooks (handwriting only, or mixing several PDFs) are written page by page through temporary files, with imported pages copied in as real text and damaged pages falling back to a picture. A notebook exports as one PDF including its sub-notebooks. "Export all" (as a ZIP or into a folder) mirrors the tree. |
-| **Backups** | **Back up to Google Drive / OneDrive** opens that app so you choose the folder and save. **Automatic backups** (every 6 h – weekly, and shortly after you close a notebook) go to a folder you choose on the device, keeping the newest 10. A backup (`….onyxnotes.zip`) is an ordinary ZIP: every notebook as a PDF (optional, on by default), all notes with full pen data, and the original files of imported PDFs, each with a fingerprint. Restoring adds missing notebooks, keeps the newer copy of any notebook in both places, never deletes anything, and refuses damaged files. Backups in Drive or OneDrive can be restored from the picker. |
+| **Backups** | **Automatic uploads to Google Drive and/or OneDrive** after a one-time set-up (see below). **Back up to Google Drive / OneDrive** also hands a single backup to those apps. **Automatic backups** (every 6 h – weekly, and shortly after you close a notebook) go to a folder you choose on the device, keeping the newest 10. A backup (`….onyxnotes.zip`) is an ordinary ZIP: every notebook as a PDF (optional, on by default), all notes with full pen data, and the original files of imported PDFs, each with a fingerprint. Restoring adds missing notebooks, keeps the newer copy of any notebook in both places, never deletes anything, and refuses damaged files. Backups in Drive or OneDrive can be restored from the picker. |
 
 ## Install on the Air 4C
 
@@ -39,14 +39,60 @@ export, and automatic backup to OneDrive or Google Drive.
      so automatic backups can run.
    * Leave the refresh mode at the default. The pen layer doesn't depend on it.
 
-### Backing up to Google Drive or OneDrive
+### Automatic backup to Google Drive and OneDrive
 
-Install the Google Drive and/or OneDrive app from the Play Store and sign in (on Boox: Settings →
-Apps → enable Google Play). Then **Backup & export → Back up to Google Drive… / Back up to
-OneDrive…** opens that app with a fresh backup: choose the folder and save.
+OnyxNotes uploads every automatic backup straight to Google Drive and/or OneDrive once you've
+connected them. Google and Microsoft only let an app use your Drive / OneDrive if it's registered
+with them, and since OnyxNotes is your own app, you register it once (free, ~10 minutes each, on a
+computer). You then paste the ID(s) into OnyxNotes: **Backup & export → Set up Google Drive… /
+Set up OneDrive…**. Sign-in uses a short code: OnyxNotes shows it, you open the web page it names
+on your phone or computer (or the Boox browser), sign in and type the code.
 
-Automatic backups stay on the device: **Choose backup folder…** (e.g. Documents/OnyxNotes); the
-newest 10 are kept there.
+OnyxNotes asks for the narrowest access each service offers: it can only see the files it creates
+itself, never the rest of your Drive or OneDrive. The newest 10 backups are kept in the cloud.
+
+**Google Drive**
+
+1. Open <https://console.cloud.google.com>, signed in with the Google account whose Drive you'll
+   use. Create a project (e.g. "OnyxNotes").
+2. **APIs & Services → Library**, search **Google Drive API**, click **Enable**.
+3. **Google Auth Platform** (older consoles: **APIs & Services → OAuth consent screen**) →
+   **Get started**: app name "OnyxNotes", your email for support and contact, audience
+   **External**, then **Create**.
+4. **Audience → Publish app** and confirm (status "In production"). While an app is in "Testing",
+   Google ends its sign-ins after 7 days. OnyxNotes only asks for the *drive.file* permission, which
+   doesn't need a review by Google.
+5. **Clients → Create client**: application type **TVs and Limited Input devices**, name
+   "OnyxNotes" → **Create**. Copy the **Client ID** and **Client secret**.
+6. In OnyxNotes: **Set up Google Drive…**, paste both, **Save & connect**, and follow the code
+   screen. If Google warns that it hasn't verified the app, that's because it's your own private
+   app: choose to continue.
+
+Backups go to a folder called **OnyxNotes Backups** in your Drive (you can move or rename it).
+
+**OneDrive**
+
+1. Open <https://entra.microsoft.com>, signed in with the Microsoft account that has your OneDrive.
+   (If it asks you to create a directory or a free Azure account first, do that; it costs nothing.)
+2. **Applications → App registrations → New registration**: name "OnyxNotes", supported account
+   types **Personal Microsoft accounts only**, no redirect URI → **Register**.
+3. On the **Overview** page, copy the **Application (client) ID**.
+4. **Authentication → Advanced settings → Allow public client flows → Yes → Save.**
+5. In OnyxNotes: **Set up OneDrive…**, paste the ID, **Save & connect**, and enter the code at the
+   page shown (microsoft.com/devicelogin).
+
+Backups go to **Apps → OnyxNotes** in your OneDrive (the folder is named after the registration).
+
+**Good to know**
+
+* On the Boox, allow OnyxNotes to run in the background (long-press the app icon → App
+  optimization → turn off freezing), or uploads can only happen while the app is open.
+* If an upload fails (no Wi-Fi, for example), the backup is still saved on the device and the upload
+  is retried later. The backup screen shows the last upload and any problem.
+* **Back up to Google Drive / OneDrive** (in "Or send one backup through the app") still works
+  without any of this, by handing a backup to the Drive or OneDrive app.
+* Automatic backups are also saved on the device: **Choose backup folder on this device…**
+  (e.g. Documents/OnyxNotes); the newest 10 are kept there.
 
 ### Restoring
 
@@ -95,7 +141,8 @@ app/src/main/java/com/onyxnotes/
   data/DbWriter.kt         app-lifetime serial write queue
   export/PdfExporter.kt    vector PDF export
   backup/BackupManager.kt  .onyxnotes backup / merge-restore
-  backup/AutoBackup.kt     scheduled backups into a chosen folder (WorkManager)
+  backup/AutoBackup.kt     scheduled backups into a chosen folder + cloud uploads (WorkManager)
+  cloud/                   Google Drive & OneDrive: code sign-in, chunked uploads, pruning
   ui/                      library, sub-notebook list, editor, backup screens
 ```
 

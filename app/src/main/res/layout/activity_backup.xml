@@ -49,7 +49,14 @@
                 android:textIsSelectable="true"
                 android:textSize="15sp" />
 
-            <TextView style="@style/SectionHeader" android:text="Back up to the cloud" />
+            <TextView style="@style/SectionHeader" android:text="Automatic cloud backup" />
+            <LinearLayout
+                android:id="@+id/cloudAccounts"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <TextView style="@style/SectionHeader" android:text="Or send one backup through the app" />
             <TextView android:id="@+id/toDrive" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Back up to Google Drive…" />
             <TextView android:id="@+id/toOneDrive" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Back up to OneDrive…" />
             <TextView

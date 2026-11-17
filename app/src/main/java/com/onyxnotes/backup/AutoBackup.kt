@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.onyxnotes.cloud.CloudSetup
 import com.onyxnotes.data.NotesDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,8 +20,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Automatic backups: a dated backup file is written to a folder you choose (or, until you choose
- * one, to the app's own storage), keeping the newest [KEEP]. Backups to Google Drive / OneDrive
- * are done by hand from the backup screen, through those apps' own folder pickers.
+ * one, to the app's own storage), keeping the newest [KEEP], and uploaded to Google Drive and/or
+ * OneDrive when those accounts are connected (see [com.onyxnotes.cloud.CloudAccount]).
  */
 object AutoBackup {
     private const val PREFS = "backup"
@@ -97,56 +98,96 @@ object AutoBackup {
     }
 
     /**
-     * Writes a dated backup into the backup folder and removes the oldest beyond [KEEP]. Skips the
-     * work if nothing changed since the last success (unless [force]). If the chosen folder can't
-     * be written (e.g. the SD card was removed), the backup goes to the app's own storage instead
-     * and the problem is reported.
+     * Makes a dated backup, saves it in the backup folder (keeping the newest [KEEP]) and uploads
+     * it to every connected cloud account. Skips the work if nothing changed since the last
+     * success (unless [force]); a cloud upload that failed earlier is retried with the same backup.
+     * If the chosen folder can't be written (e.g. the SD card was removed), the backup goes to the
+     * app's own storage instead and the problem is reported.
      */
-    suspend fun runBackup(c: Context, force: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun runBackup(c: Context, force: Boolean = false, progress: (String) -> Unit = {}): Result<String> = withContext(Dispatchers.IO) {
         val p = prefs(c)
         val stamp = dataStamp(c)
-        if (!force && stamp == p.getLong(KEY_LAST_DATA_STAMP, -1L)) {
-            return@withContext Result.success("No changes since the last backup")
-        }
-        val name = BackupManager.suggestedFileName()
+        val accounts = CloudSetup.accounts(c).filter { it.isConnected }
+        val unchanged = !force && stamp == p.getLong(KEY_LAST_DATA_STAMP, -1L)
+        val pendingUploads = accounts.filter { it.uploadedStamp() != stamp }
+        if (unchanged && pendingUploads.isEmpty()) return@withContext Result.success("No changes since the last backup")
+
+        val notes = ArrayList<String>()
         try {
-            val folder = folderUri(c)
-            val where = if (folder != null) {
-                try {
-                    writeToFolder(c, folder, name); folderLabel(c)
-                } catch (t: Throwable) {
-                    writeToAppDir(c, name)
-                    p.edit().putString(KEY_LAST_ERROR, "Couldn't write to the backup folder (${t.message}); saved in the app's storage instead").apply()
-                    p.edit().putLong(KEY_LAST_OK, System.currentTimeMillis()).putLong(KEY_LAST_DATA_STAMP, stamp).apply()
-                    return@withContext Result.success("Backed up to the app's storage (the backup folder wasn't available)")
-                }
+            val file: File
+            if (unchanged && lastBackupFile(c) != null) {
+                file = lastBackupFile(c)!! // only cloud uploads left to do
             } else {
-                writeToAppDir(c, name); "the app's storage"
+                progress("Making backup…")
+                file = makeBackupFile(c)
+                var folderProblem = false
+                try {
+                    val folder = folderUri(c)
+                    if (folder != null) {
+                        try { copyToFolder(c, folder, file); notes += folderLabel(c) } catch (t: Throwable) {
+                            copyToAppDir(c, file); notes += "the app's storage (the backup folder wasn't available)"
+                            folderProblem = true
+                            p.edit().putString(KEY_LAST_ERROR, "Couldn't write to the backup folder (${t.message}); saved in the app's storage instead").apply()
+                        }
+                    } else { copyToAppDir(c, file); notes += "the app's storage" }
+                } catch (t: Throwable) {
+                    p.edit().putString(KEY_LAST_ERROR, "${t.javaClass.simpleName}: ${t.message}").apply()
+                    return@withContext Result.failure(t)
+                }
+                p.edit().putLong(KEY_LAST_OK, System.currentTimeMillis()).putLong(KEY_LAST_DATA_STAMP, stamp).apply()
+                if (!folderProblem) p.edit().remove(KEY_LAST_ERROR).apply()
             }
-            p.edit().putLong(KEY_LAST_OK, System.currentTimeMillis()).remove(KEY_LAST_ERROR)
-                .putLong(KEY_LAST_DATA_STAMP, stamp).apply()
-            Result.success("Backed up to $where")
+
+            // Cloud uploads.
+            var failed: Throwable? = null
+            for (acc in if (unchanged) pendingUploads else accounts) {
+                try {
+                    acc.upload(file, file.name) { sent, total -> progress("Uploading to ${acc.displayName}… ${sent * 100 / total.coerceAtLeast(1)}%") }
+                    runCatching { acc.prune(KEEP) }
+                    acc.recordResult(null)
+                    acc.setUploadedStamp(stamp)
+                    notes += acc.displayName
+                } catch (t: Throwable) {
+                    acc.recordResult(t.message ?: t.javaClass.simpleName)
+                    failed = t
+                }
+            }
+            val summary = "Backed up to " + notes.joinToString(", ").replace(Regex(", ([^,]*)$"), " and $1")
+            if (failed != null) Result.failure(IllegalStateException("$summary, but a cloud upload failed (it will be retried): ${failed.message}", failed))
+            else Result.success(summary)
         } catch (t: Throwable) {
             p.edit().putString(KEY_LAST_ERROR, "${t.javaClass.simpleName}: ${t.message}").apply()
             Result.failure(t)
         }
     }
 
-    private fun writeToAppDir(c: Context, name: String) {
+    /** The most recent backup, kept in the cache so a failed upload can be retried later. */
+    private fun lastBackupDir(c: Context) = File(c.cacheDir, "last-backup").apply { mkdirs() }
+    private fun lastBackupFile(c: Context): File? = lastBackupDir(c).listFiles()?.firstOrNull { it.name.contains(BackupManager.MARKER) }
+
+    private fun makeBackupFile(c: Context): File {
+        val dir = lastBackupDir(c)
+        val tmp = File(dir, "writing.tmp")
+        tmp.outputStream().use { BackupManager.writeBackup(c, it, includePdfs(c)) }
+        dir.listFiles()?.filter { it != tmp }?.forEach { it.delete() }
+        return File(dir, BackupManager.suggestedFileName()).also { tmp.renameTo(it) }
+    }
+
+    private fun copyToAppDir(c: Context, file: File) {
         val dir = appBackupDir(c)
-        File(dir, name).outputStream().use { BackupManager.writeBackup(c, it, includePdfs(c)) }
+        file.copyTo(File(dir, file.name), overwrite = true)
         dir.listFiles { f -> f.name.contains(BackupManager.MARKER) }
             ?.sortedByDescending { it.lastModified() }?.drop(KEEP)?.forEach { it.delete() }
     }
 
-    private fun writeToFolder(c: Context, folder: Uri, name: String) {
+    private fun copyToFolder(c: Context, folder: Uri, file: File) {
         val dir = DocumentFile.fromTreeUri(c, folder) ?: throw IllegalStateException("folder not available")
         if (!dir.canWrite()) throw IllegalStateException("no permission to write there")
-        val file = dir.createFile(BackupManager.MIME, name) ?: throw IllegalStateException("can't create a file there")
+        val doc = dir.createFile(BackupManager.MIME, file.name) ?: throw IllegalStateException("can't create a file there")
         try {
-            c.contentResolver.openOutputStream(file.uri)!!.use { BackupManager.writeBackup(c, it, includePdfs(c)) }
+            c.contentResolver.openOutputStream(doc.uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
         } catch (t: Throwable) {
-            file.delete(); throw t
+            doc.delete(); throw t
         }
         dir.listFiles().filter { it.isFile && it.name?.contains(BackupManager.MARKER) == true && it.name!!.startsWith("OnyxNotes-backup") }
             .sortedByDescending { it.name } // names carry the date and time, so this is newest first
