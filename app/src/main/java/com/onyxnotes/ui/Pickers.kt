@@ -1,7 +1,10 @@
 package com.onyxnotes.ui
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 
@@ -14,21 +17,33 @@ import androidx.activity.result.contract.ActivityResultContracts
  * it by name, and we ask it to show all storage locations.
  */
 object Pickers {
-    /** Package names of Android's standard picker (Google builds / AOSP builds). */
-    private val STANDARD_PICKERS = listOf("com.google.android.documentsui", "com.android.documentsui")
-
     const val DRIVE_PACKAGE = "com.google.android.apps.docs"
     const val ONEDRIVE_PACKAGE = "com.microsoft.skydrive"
 
-    /** Points [intent] at the standard picker if this device has one that can handle it. */
+    /**
+     * Points [intent] at Android's "Files" picker (the one with the ☰ sidebar listing Drive,
+     * OneDrive, network places, …) if this device has it, even when the device's default is its
+     * own simpler picker. Looks at every app that can handle the request and prefers, in order:
+     * Android's DocumentsUI (whatever the device maker named its package), then an app called
+     * "Files". Otherwise leaves the choice to the device.
+     */
     fun preferStandard(c: Context, intent: Intent): Intent {
         intent.putExtra("android.content.extra.SHOW_ADVANCED", true) // show internal storage too
         intent.putExtra("android.provider.extra.SHOW_ADVANCED", true)
-        for (pkg in STANDARD_PICKERS) {
-            val targeted = Intent(intent).setPackage(pkg)
-            if (targeted.resolveActivity(c.packageManager) != null) return targeted
-        }
-        return intent
+        val target = filesPicker(c, intent) ?: return intent
+        return Intent(intent).setComponent(target)
+    }
+
+    /** The Files picker's component for [intent], or null if there isn't one. */
+    fun filesPicker(c: Context, intent: Intent): ComponentName? {
+        val pm = c.packageManager
+        val handlers = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+            .filter { it.activityInfo.exported && it.activityInfo.enabled }
+        fun label(r: ResolveInfo) = runCatching { r.activityInfo.applicationInfo.loadLabel(pm).toString() }.getOrDefault("")
+        val best = handlers.firstOrNull { it.activityInfo.packageName.contains("documentsui", ignoreCase = true) }
+            ?: handlers.firstOrNull { label(it).equals("Files", ignoreCase = true) }
+            ?: return null
+        return ComponentName(best.activityInfo.packageName, best.activityInfo.name)
     }
 
     fun isInstalled(c: Context, pkg: String) = runCatching { c.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)

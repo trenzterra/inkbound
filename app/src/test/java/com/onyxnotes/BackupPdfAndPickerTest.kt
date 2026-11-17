@@ -102,20 +102,45 @@ class BackupPdfAndPickerTest {
         assertEquals("application/zip", BackupManager.MIME)
     }
 
-    @Test fun pickerPrefersAndroidsStandardPicker() {
-        val request = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-        // No standard picker on this device: leave the request as it is (but ask for all storage).
-        val plain = Pickers.preferStandard(ctx, Intent(request))
-        assertNull(plain.`package`)
+    private fun addPicker(pkg: String, cls: String, action: String, appLabel: String) {
+        val pm = shadowOf(ctx.packageManager)
+        val component = ComponentName(pkg, cls)
+        val app = android.content.pm.ApplicationInfo().apply { packageName = pkg; nonLocalizedLabel = appLabel; enabled = true }
+        // Like a real picker app: the activity is exported (open to other apps) and enabled.
+        val activity = android.content.pm.ActivityInfo().apply {
+            packageName = pkg; name = cls; exported = true; enabled = true; applicationInfo = app
+        }
+        pm.installPackage(android.content.pm.PackageInfo().apply { packageName = pkg; applicationInfo = app })
+        pm.addOrUpdateActivity(activity)
+        pm.addActivityIfNotPresent(component)
+        pm.addIntentFilterForActivity(component, IntentFilter(action).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); addCategory(Intent.CATEGORY_DEFAULT)
+            if (action != Intent.ACTION_OPEN_DOCUMENT_TREE) addDataType("*/*")
+        })
+    }
+
+    @Test fun pickerPrefersAndroidsFilesPickerOverTheDevicesOwn() {
+        val tree = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        // Only the e-reader's own picker: leave it to the device (but ask for all storage).
+        addPicker("com.onyx.android.filepicker", "com.onyx.Pick", Intent.ACTION_OPEN_DOCUMENT_TREE, "File picker")
+        val plain = Pickers.preferStandard(ctx, Intent(tree))
+        assertNull(plain.component)
         assertTrue(plain.getBooleanExtra("android.content.extra.SHOW_ADVANCED", false))
 
-        // Install a fake standard picker → requests go to it by name.
-        val pm = shadowOf(ctx.packageManager)
-        val component = ComponentName("com.google.android.documentsui", "com.android.documentsui.picker.PickActivity")
-        pm.addActivityIfNotPresent(component)
-        pm.addIntentFilterForActivity(component, IntentFilter(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE); addCategory(Intent.CATEGORY_DEFAULT); addDataType("*/*")
-        })
-        assertEquals("com.google.android.documentsui", Pickers.preferStandard(ctx, Intent(request)).`package`)
+        // An app called "Files" that can pick folders is preferred over the device's own.
+        addPicker("com.vendor.files", "com.vendor.files.Picker", Intent.ACTION_OPEN_DOCUMENT_TREE, "Files")
+        assertEquals("com.vendor.files", Pickers.preferStandard(ctx, Intent(tree)).component?.packageName)
+
+        // Android's DocumentsUI, under any package name, beats both.
+        addPicker("com.vendor.documentsui", "com.android.documentsui.picker.PickActivity", Intent.ACTION_OPEN_DOCUMENT_TREE, "Files")
+        val chosen = Pickers.preferStandard(ctx, Intent(tree))
+        assertEquals(ComponentName("com.vendor.documentsui", "com.android.documentsui.picker.PickActivity"), chosen.component)
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, chosen.action)
+    }
+
+    @Test fun openAndSaveRequestsUseItToo() {
+        addPicker("com.google.android.documentsui", "com.android.documentsui.picker.PickActivity", Intent.ACTION_OPEN_DOCUMENT, "Files")
+        val open = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        assertEquals("com.google.android.documentsui", Pickers.preferStandard(ctx, open).component?.packageName)
     }
 }
