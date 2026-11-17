@@ -52,7 +52,26 @@ data class Notebook(
     val sortOrder: Int = 0,
     /** Number of direct sub-notebooks. */
     val childCount: Int = 0,
+    /** The notebook's own date, which the user can change ("re-date"). Starts as the creation date. */
+    val datedAt: Long = createdAt,
 )
+
+/** How notebook lists are ordered. */
+enum class NotebookSort(val label: String) {
+    MANUAL("Your order"),
+    RECENT("Recently edited"),
+    DATE_NEW("Date (newest first)"),
+    DATE_OLD("Date (oldest first)"),
+    NAME("Name (A–Z)");
+
+    val sql: String get() = when (this) {
+        MANUAL -> "n.sort_order, n.created_at, n.id"
+        RECENT -> "n.updated_at DESC"
+        DATE_NEW -> "n.dated_at DESC, n.id DESC"
+        DATE_OLD -> "n.dated_at ASC, n.id ASC"
+        NAME -> "n.title COLLATE NOCASE, n.id"
+    }
+}
 
 data class Page(
     val id: Long,
@@ -60,7 +79,24 @@ data class Page(
     val notebookId: Long,
     val position: Int,
     val template: PageTemplate,
+    /** If set, this page shows page [docPage] of an imported PDF underneath the ink. */
+    val docId: Long? = null,
+    val docPage: Int = 0,
 )
+
+/** A clickable area on an imported PDF page, in 0..1 coordinates of the page (top-left origin). */
+data class PdfLink(
+    val left: Float, val top: Float, val right: Float, val bottom: Float,
+    /** 0-based page of the same PDF, for internal links. */
+    val targetPage: Int?,
+    /** Web / mail address, for external links. */
+    val uri: String?,
+)
+
+/** One entry of an imported PDF's table of contents (bookmarks). */
+data class OutlineEntry(val level: Int, val title: String, val targetPage: Int)
+
+data class PdfDocumentInfo(val id: Long, val uuid: String, val title: String, val pageCount: Int)
 
 /**
  * One pen stroke. [points] is packed as x0,y0,p0, x1,y1,p1, ... in page coordinates with

@@ -12,6 +12,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.onyxnotes.data.DbWriter
 import com.onyxnotes.data.Notebook
+import com.onyxnotes.data.NotebookSort
 import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.databinding.ActivityContentsBinding
 import com.onyxnotes.databinding.ItemSubnotebookBinding
@@ -27,6 +28,7 @@ class NotebookContentsActivity : AppCompatActivity() {
 
     companion object {
         private const val EXTRA_ID = "notebook_id"
+        private const val SORT_KEY = "sort_children"
         fun intent(c: Context, notebookId: Long) =
             Intent(c, NotebookContentsActivity::class.java).putExtra(EXTRA_ID, notebookId)
     }
@@ -38,6 +40,7 @@ class NotebookContentsActivity : AppCompatActivity() {
     private val adapter = Adapter()
     private val actions = NotebookActions(this) { refresh() }
     private val dateFmt = DateFormat.getDateInstance(DateFormat.MEDIUM)
+    private var sort = NotebookSort.MANUAL
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,6 +59,8 @@ class NotebookContentsActivity : AppCompatActivity() {
         }
         b.newSub.setOnClickListener { notebook?.let { actions.newNotebookDialog(parent = it, openAfter = false) } }
         b.menu.setOnClickListener { v -> notebook?.let { actions.menu(v, it) } }
+        b.importPdf.setOnClickListener { notebook?.let { actions.importPdf(parent = it) } }
+        b.sort.setOnClickListener { actions.sortDialog(SORT_KEY, NotebookSort.entries.toList()) }
     }
 
     override fun onResume() {
@@ -69,7 +74,9 @@ class NotebookContentsActivity : AppCompatActivity() {
             val nb = path.lastOrNull()
             if (nb == null) { finish(); return@launch } // deleted
             notebook = nb
-            val children = DbWriter.read { db.listChildren(notebookId) }
+            sort = NotebookActions.sortFor(this@NotebookContentsActivity, SORT_KEY, NotebookSort.MANUAL)
+            b.sort.text = sort.label
+            val children = DbWriter.read { db.listChildren(notebookId, sort) }
             b.breadcrumb.text = if (path.size > 1) path.dropLast(1).joinToString(" › ") { it.title } + " ›" else "Library ›"
             b.title.text = nb.title
             b.openPages.text = "Open “${nb.title}” pages (${nb.pageCount})"
@@ -97,11 +104,11 @@ class NotebookContentsActivity : AppCompatActivity() {
             val nb = items[position]
             h.v.number.text = "${position + 1}."
             h.v.title.text = nb.title
-            h.v.subtitle.text = NotebookActions.subtitle(nb, dateFmt.format(Date(nb.updatedAt)))
+            h.v.subtitle.text = NotebookActions.subtitle(nb, dateFmt.format(Date(nb.datedAt)))
             h.v.chevron.text = if (nb.childCount > 0) "☰ ›" else "›"
             h.v.root.setOnClickListener { actions.open(nb) }
             val menu = { v: View ->
-                actions.menu(v, nb, canReorder = true, isFirst = position == 0, isLast = position == items.lastIndex)
+                actions.menu(v, nb, canReorder = sort == NotebookSort.MANUAL, isFirst = position == 0, isLast = position == items.lastIndex)
             }
             h.v.root.setOnLongClickListener { menu(it); true }
             h.v.menu.setOnClickListener { menu(it) }

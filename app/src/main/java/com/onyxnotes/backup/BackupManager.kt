@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.onyxnotes.data.IdGen
 import com.onyxnotes.data.NotesDatabase
+import com.onyxnotes.pdf.PdfStore
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
@@ -18,15 +19,17 @@ import java.util.zip.ZipOutputStream
  *
  *  * `onyxnotes.db`  – a complete, consistent SQLite copy of every notebook, page and stroke
  *  * `manifest.json` – format version, app version, timestamp and counts
+ *  * `documents/<uuid>.pdf` – the original files of imported PDFs
  *
  * Restoring merges by notebook UUID, keeps the notebook / sub-notebook tree, and never deletes
  * anything that isn't in the backup.
  */
 object BackupManager {
-    const val FORMAT_VERSION = 1
+    const val FORMAT_VERSION = 2
     const val EXTENSION = "onyxnotes"
     const val MIME = "application/octet-stream"
     private const val DB_ENTRY = "onyxnotes.db"
+    private const val DOC_DIR = "documents/"
     private const val MANIFEST_ENTRY = "manifest.json"
 
     fun suggestedFileName(prefix: String = "OnyxNotes-backup"): String {
@@ -54,11 +57,24 @@ object BackupManager {
                 zip.putNextEntry(ZipEntry(DB_ENTRY))
                 snapshot.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
+                // Imported PDFs referenced by the snapshot (files never change after import).
+                for (uuid in documentUuids(snapshot)) {
+                    val f = PdfStore.fileFor(context, uuid)
+                    if (!f.exists()) continue
+                    zip.putNextEntry(ZipEntry("$DOC_DIR$uuid.pdf"))
+                    f.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
             }
         } finally {
             snapshot.delete()
         }
     }
+
+    private fun documentUuids(dbFile: File): List<String> =
+        SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT uuid FROM documents", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+        }
 
     /**
      * Copies all rows into a fresh database file inside one read transaction, giving a
@@ -75,7 +91,7 @@ object BackupManager {
             src.beginTransactionNonExclusive()
             target.beginTransaction()
             try {
-                for (table in listOf("notebooks", "pages", "strokes")) copyTable(src, target, table)
+                for (table in NotesDatabase.TABLES) copyTable(src, target, table)
                 target.setTransactionSuccessful()
             } finally {
                 target.endTransaction()
@@ -116,7 +132,8 @@ object BackupManager {
      *  * local notebooks missing from the backup are left untouched.
      */
     fun restore(context: Context, input: InputStream): RestoreResult {
-        val tmp = File(context.cacheDir, "restore-${System.nanoTime()}.db")
+        val work = File(context.cacheDir, "restore-${System.nanoTime()}").apply { mkdirs() }
+        val tmp = File(work, "backup.db")
         var foundDb = false
         ZipInputStream(input).use { zip ->
             while (true) {
@@ -124,6 +141,10 @@ object BackupManager {
                 if (e.name == DB_ENTRY) {
                     tmp.outputStream().use { zip.copyTo(it) }
                     foundDb = true
+                } else if (e.name.startsWith(DOC_DIR)) {
+                    // Only plain "<uuid>.pdf" names are accepted (no paths can escape the folder).
+                    val name = e.name.removePrefix(DOC_DIR)
+                    if (PdfStore.UUID_PDF.matches(name)) File(work, name).outputStream().use { zip.copyTo(it) }
                 }
             }
         }
@@ -131,36 +152,81 @@ object BackupManager {
         try {
             val backup = SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READONLY)
             try {
-                return mergeFrom(context, backup)
+                return mergeFrom(context, backup, work).also { PdfStore.deleteOrphans(context) }
             } finally {
                 backup.close()
             }
         } finally {
-            tmp.delete()
+            work.deleteRecursively()
             File(tmp.path + "-journal").delete()
         }
     }
 
     private class BackupNotebook(
         val id: Long, val uuid: String, val title: String, val template: Int,
-        val createdAt: Long, val updatedAt: Long, val parentId: Long?, val sortOrder: Int,
+        val createdAt: Long, val updatedAt: Long, val parentId: Long?, val sortOrder: Int, val datedAt: Long,
     )
 
-    private fun mergeFrom(context: Context, backup: SQLiteDatabase): RestoreResult {
+    private fun columns(db: SQLiteDatabase, table: String): Set<String> =
+        db.rawQuery("PRAGMA table_info($table)", null).use { c -> buildSet { while (c.moveToNext()) add(c.getString(1)) } }
+
+    /** Adds the backup's imported PDFs that aren't on this device; returns backup id → local id. */
+    private fun mergeDocuments(context: Context, backup: SQLiteDatabase, db: SQLiteDatabase, files: File): Map<Long, Long> {
+        val map = HashMap<Long, Long>()
+        if ("doc_id" !in columns(backup, "pages")) return map // backup predates PDF import
+        backup.rawQuery("SELECT id, uuid, title, page_count, created_at FROM documents", null).use { c ->
+            while (c.moveToNext()) {
+                val bId = c.getLong(0); val uuid = c.getString(1)
+                val local = db.rawQuery("SELECT id FROM documents WHERE uuid=?", arrayOf(uuid)).use {
+                    if (it.moveToFirst()) it.getLong(0) else null
+                }
+                if (local != null) { map[bId] = local; continue }
+                val newId = db.insertOrThrow("documents", null, ContentValues().apply {
+                    put("uuid", uuid); put("title", c.getString(2)); put("page_count", c.getInt(3)); put("created_at", c.getLong(4))
+                })
+                map[bId] = newId
+                for (t in listOf("doc_pages", "doc_links", "doc_outline")) {
+                    backup.rawQuery("SELECT * FROM $t WHERE doc_id=?", arrayOf(bId.toString())).use { r ->
+                        val cols = r.columnNames
+                        while (r.moveToNext()) {
+                            val v = ContentValues()
+                            for (i in cols.indices) {
+                                if (cols[i] == "id") continue
+                                when (r.getType(i)) {
+                                    android.database.Cursor.FIELD_TYPE_INTEGER -> v.put(cols[i], r.getLong(i))
+                                    android.database.Cursor.FIELD_TYPE_FLOAT -> v.put(cols[i], r.getDouble(i))
+                                    android.database.Cursor.FIELD_TYPE_STRING -> v.put(cols[i], r.getString(i))
+                                    else -> v.putNull(cols[i])
+                                }
+                            }
+                            v.put("doc_id", newId)
+                            db.insertOrThrow(t, null, v)
+                        }
+                    }
+                }
+                val src = File(files, "$uuid.pdf")
+                if (src.exists()) src.copyTo(PdfStore.fileFor(context, uuid), overwrite = true)
+            }
+        }
+        return map
+    }
+
+    private fun mergeFrom(context: Context, backup: SQLiteDatabase, files: File): RestoreResult {
         // Backups made before sub-notebooks existed (format v1) have no parent/sort columns.
         val cols = backup.rawQuery("PRAGMA table_info(notebooks)", null).use { c ->
             buildSet { while (c.moveToNext()) add(c.getString(1)) }
         }
         val hasTree = "parent_id" in cols
+        val hasDate = "dated_at" in cols
         val all = backup.rawQuery(
-            "SELECT id, uuid, title, template, created_at, updated_at" +
-                (if (hasTree) ", parent_id, sort_order" else "") + " FROM notebooks", null
+            "SELECT id, uuid, title, template, created_at, updated_at, " +
+                (if (hasTree) "parent_id, sort_order, " else "NULL, 0, ") +
+                (if (hasDate) "dated_at" else "created_at") + " FROM notebooks", null
         ).use { c ->
             buildList {
                 while (c.moveToNext()) add(BackupNotebook(
                     c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getLong(4), c.getLong(5),
-                    if (hasTree && !c.isNull(6)) c.getLong(6) else null,
-                    if (hasTree) c.getInt(7) else 0,
+                    if (c.isNull(6)) null else c.getLong(6), c.getInt(7), c.getLong(8),
                 ))
             }
         }
@@ -176,6 +242,7 @@ object BackupManager {
         var added = 0; var updated = 0; var skipped = 0
         db.beginTransaction()
         try {
+            val docIds = mergeDocuments(context, backup, db, files)
             for (b in ordered) {
                 val local = db.rawQuery("SELECT id, updated_at FROM notebooks WHERE uuid=?", arrayOf(b.uuid)).use {
                     if (it.moveToFirst()) it.getLong(0) to it.getLong(1) else null
@@ -189,9 +256,10 @@ object BackupManager {
                         put("title", b.title)
                         put("template", b.template)
                         put("updated_at", b.updatedAt)
+                        put("dated_at", b.datedAt)
                     }, "id=?", arrayOf(local.first.toString()))
                     db.delete("pages", "notebook_id=?", arrayOf(local.first.toString()))
-                    copyPages(backup, db, b.id, local.first)
+                    copyPages(backup, db, b.id, local.first, docIds)
                     updated++
                 } else {
                     val parent = b.parentId?.let { localIdFor[it] }
@@ -203,9 +271,10 @@ object BackupManager {
                         put("updated_at", b.updatedAt)
                         if (parent != null) put("parent_id", parent) else putNull("parent_id")
                         put("sort_order", b.sortOrder)
+                        put("dated_at", b.datedAt)
                     })
                     localIdFor[b.id] = newNb
-                    copyPages(backup, db, b.id, newNb)
+                    copyPages(backup, db, b.id, newNb, docIds)
                     added++
                 }
             }
@@ -216,9 +285,13 @@ object BackupManager {
         return RestoreResult(added, updated, skipped)
     }
 
-    private fun copyPages(backup: SQLiteDatabase, db: SQLiteDatabase, backupNotebookId: Long, newNotebookId: Long) {
+    private fun copyPages(
+        backup: SQLiteDatabase, db: SQLiteDatabase, backupNotebookId: Long, newNotebookId: Long, docIds: Map<Long, Long>,
+    ) {
+        val hasDocs = "doc_id" in columns(backup, "pages")
         backup.rawQuery(
-            "SELECT id, uuid, position, template, created_at, updated_at FROM pages WHERE notebook_id=?",
+            "SELECT id, uuid, position, template, created_at, updated_at, " +
+                (if (hasDocs) "doc_id, doc_page" else "NULL, 0") + " FROM pages WHERE notebook_id=?",
             arrayOf(backupNotebookId.toString())
         ).use { pc ->
             while (pc.moveToNext()) {
@@ -232,6 +305,9 @@ object BackupManager {
                     put("template", pc.getInt(3))
                     put("created_at", pc.getLong(4))
                     put("updated_at", pc.getLong(5))
+                    val doc = if (pc.isNull(6)) null else docIds[pc.getLong(6)]
+                    if (doc != null) put("doc_id", doc) else putNull("doc_id")
+                    put("doc_page", pc.getInt(7))
                 })
                 backup.rawQuery(
                     "SELECT pen, color, width, points, created_at FROM strokes WHERE page_id=?",

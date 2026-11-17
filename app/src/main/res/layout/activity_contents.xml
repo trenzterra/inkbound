@@ -13,7 +13,7 @@
         android:orientation="horizontal"
         android:padding="12dp">
 
-        <TextView android:id="@+id/back" style="@style/ToolButton" android:text="‹ Back" android:contentDescription="Back" />
+        <ImageView android:id="@+id/back" style="@style/IconButton" android:src="@drawable/ic_back" android:contentDescription="Back" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -44,7 +44,7 @@
                 tools:text="Physics" />
         </LinearLayout>
 
-        <TextView android:id="@+id/menu" style="@style/ToolButton" android:layout_marginEnd="0dp" android:text="⋮" android:textSize="22sp" android:contentDescription="Notebook options" />
+        <ImageView android:id="@+id/menu" style="@style/IconButton" android:layout_marginEnd="0dp" android:src="@drawable/ic_more" android:contentDescription="Notebook options" />
     </LinearLayout>
 
     <View android:layout_width="match_parent" android:layout_height="2dp" android:background="@color/rule" />
@@ -57,14 +57,28 @@
         android:paddingTop="16dp"
         android:paddingEnd="16dp">
 
-        <TextView android:id="@+id/openPages" style="@style/ActionButton" tools:text="Open “Physics” pages (4)" />
-        <TextView android:id="@+id/newSub" style="@style/ActionButton" android:text="+ New sub-notebook" />
+        <TextView android:id="@+id/openPages" style="@style/ActionButton" android:drawableStart="@drawable/ic_pen_fountain" tools:text="Open “Physics” pages (4)" />
+        <TextView android:id="@+id/newSub" style="@style/ActionButton" android:drawableStart="@drawable/ic_add" android:text="New sub-notebook" />
+        <TextView android:id="@+id/importPdf" style="@style/ActionButton" android:drawableStart="@drawable/ic_import" android:text="Import PDF as sub-notebook" />
 
-        <TextView
-            android:id="@+id/count"
-            style="@style/SectionHeader"
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            tools:text="3 sub-notebooks" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/count"
+                style="@style/SectionHeader"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="0dp"
+                tools:text="3 sub-notebooks" />
+
+            <TextView android:id="@+id/sort" style="@style/LabeledButton" android:layout_marginEnd="0dp" android:drawableStart="@drawable/ic_sort" tools:text="Your order" />
+        </LinearLayout>
     </LinearLayout>
 
     <FrameLayout

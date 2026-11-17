@@ -9,16 +9,18 @@ export, and automatic backup to OneDrive or Google Drive.
 | | |
 |---|---|
 | **No refresh lag** | Uses Onyx's pen SDK in *raw drawing* mode (`TouchHelper`). The e-ink controller draws ink straight from the digitizer as you write, skipping Android's render-and-refresh cycle. This is the same mechanism the built-in Notes app uses. On non-Boox devices it falls back to normal Android drawing. |
-| **Pens** | Ballpoint, Fountain (pressure-sensitive), Pencil, Brush (strongly pressure-sensitive), Highlighter (translucent). Each pen keeps its own colour and thickness. |
+| **Pens** | Ballpoint, Fountain (pressure-sensitive), Pencil, Brush (strongly pressure-sensitive), Highlighter (translucent). Each pen keeps its own colour and thickness. The toolbar uses icons, the thickness button shows a sample stroke in the current colour, and the thickness picker shows each size as a stroke. |
 | **Colours** | 15-colour palette tuned for Kaleido colour e-ink. Tap the colour dot, or tap an already-selected pen again. |
 | **Eraser** | Eraser tool, the stylus's eraser end, or the side button. Erases whole strokes. |
 | **Undo / redo** | Up to 200 steps per page. |
 | **Unlimited** | Any number of notebooks, each with any number of pages. Insert or delete pages anywhere. Backgrounds: blank, lined, grid, dotted. |
 | **Sub-notebooks** | Split any notebook into topics, shown as a numbered list. Each sub-notebook has its own pages and can contain sub-notebooks of its own. Reorder with *Move up/down*. In the editor, **☰ Sub-notebooks** opens the list and the title shows where you are (e.g. *Physics › Optics*). |
+| **Dates** | Every notebook and sub-notebook has its own date (starts as the day it was made). Change it with *Change date…* in the ⋮ menu. Lists can be sorted by recently edited, date (either way), name, or your own order. |
+| **Import PDF** | *Import PDF* (library) or *Import PDF as sub-notebook* turns a PDF into a notebook you can write on, one page per PDF page. Tap a link with your finger: links inside the PDF jump to that page (a ↩ button takes you back), web links open in the browser after you confirm. The PDF's own table of contents opens from the contents button. You can insert blank pages between PDF pages and links still find the right page. |
 | **Navigation** | ◀ ▶ buttons, tap the page number to jump, or swipe with a finger. Swiping or pressing ▶ past the last page adds a new one. |
 | **Never lose a stroke** | Each stroke is saved to the database as soon as the pen lifts. |
 | **PDF export** | Vector PDFs. A notebook exports as one PDF that includes its sub-notebooks. "Export all" (as a ZIP or into a folder) mirrors the tree: `Physics.pdf` plus a `Physics/` folder of sub-notebook PDFs. |
-| **Native backup** | `.onyxnotes` file: a ZIP holding a standard SQLite database with every stroke (full pen data, not images). It can be restored, and merges safely into an existing library. |
+| **Native backup** | `.onyxnotes` file: a ZIP holding a standard SQLite database with every stroke (full pen data, not images), plus the original files of imported PDFs. It can be restored, and merges safely into an existing library. |
 | **Cloud backup** | Automatic backup (every 6h to weekly) to a file in OneDrive or Google Drive, plus 10 rotating local copies. Also "Send backup to…" through the share sheet. |
 
 ## Install on the Air 4C
@@ -86,7 +88,8 @@ app/src/main/java/com/onyxnotes/
   ink/InkInput.kt          input abstraction + generic fallback for non-Boox devices
   ink/InkCanvasView.kt     writing surface: page bitmap, erasing, finger swipe
   ink/StrokeRenderer.kt    pen styles + page backgrounds (shared by screen, thumbnails, PDF)
-  data/NotesDatabase.kt    SQLite schema & queries (notebooks → pages → strokes)
+  data/NotesDatabase.kt    SQLite schema & queries (notebooks → pages → strokes, imported PDFs)
+  pdf/PdfStore.kt          PDF import (links + contents via PdfBox), page rendering (PdfRenderer)
   data/DbWriter.kt         app-lifetime serial write queue
   export/PdfExporter.kt    vector PDF export
   backup/BackupManager.kt  .onyxnotes backup / merge-restore

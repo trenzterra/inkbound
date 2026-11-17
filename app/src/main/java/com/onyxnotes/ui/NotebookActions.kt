@@ -1,5 +1,7 @@
 package com.onyxnotes.ui
 
+import android.app.DatePickerDialog
+import android.content.Context
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -11,12 +13,15 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.onyxnotes.data.DbWriter
 import com.onyxnotes.data.Notebook
+import com.onyxnotes.data.NotebookSort
 import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.data.PageTemplate
 import com.onyxnotes.export.PdfExporter
+import com.onyxnotes.pdf.PdfStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 
 /**
  * Notebook actions shared by the library and the sub-notebook list. Create it as an Activity
@@ -28,6 +33,43 @@ class NotebookActions(
 ) {
     private val db by lazy { NotesDatabase.get(activity) }
     private var pendingExport: Notebook? = null
+
+    private var importParent: Notebook? = null
+
+    private val importPdf = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@registerForActivityResult
+        val parent = importParent
+        val dialog = AlertDialog.Builder(activity).setMessage("Importing PDF…").setCancelable(false).show()
+        activity.lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    PdfStore.import(activity, uri, parent?.id) { done, total ->
+                        activity.runOnUiThread { dialog.setMessage("Reading links… page $done of $total") }
+                    }
+                }
+            }
+            dialog.dismiss()
+            onChanged()
+            r.onSuccess {
+                val extras = listOfNotNull(
+                    it.links.takeIf { n -> n > 0 }?.let { n -> "$n links" },
+                    it.outline.takeIf { n -> n > 0 }?.let { n -> "$n contents entries" },
+                )
+                toast("Imported ${it.pages} pages" + if (extras.isEmpty()) "" else " (${extras.joinToString()})")
+                openPages(it.notebookId)
+            }
+            r.onFailure {
+                AlertDialog.Builder(activity).setTitle("Couldn't import this PDF")
+                    .setMessage(it.message ?: it.javaClass.simpleName).setPositiveButton("OK", null).show()
+            }
+        }
+    }
+
+    /** Pick a PDF and import it as a notebook (or as a sub-notebook of [parent]). */
+    fun importPdf(parent: Notebook? = null) {
+        importParent = parent
+        importPdf.launch(arrayOf("application/pdf"))
+    }
 
     private val exportPdf = activity.registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val nb = pendingExport ?: return@registerForActivityResult
@@ -54,9 +96,11 @@ class NotebookActions(
             menu.add(0, 2, 0, if (nb.childCount > 0) "Sub-notebooks (${nb.childCount})" else "Sub-notebooks")
             menu.add(0, 3, 0, "New sub-notebook…")
             menu.add(0, 4, 0, "Rename…")
+            menu.add(0, 9, 0, "Change date…")
             if (canReorder && !isFirst) menu.add(0, 5, 0, "Move up")
             if (canReorder && !isLast) menu.add(0, 6, 0, "Move down")
             menu.add(0, 7, 0, if (nb.childCount > 0) "Export as PDF (with sub-notebooks)…" else "Export as PDF…")
+            menu.add(0, 10, 0, "Import PDF as sub-notebook…")
             menu.add(0, 8, 0, "Delete…")
             setOnMenuItemClickListener {
                 when (it.itemId) {
@@ -68,6 +112,10 @@ class NotebookActions(
                     6 -> move(nb, +1)
                     7 -> { pendingExport = nb; exportPdf.launch(PdfExporter.fileNameFor(nb)) }
                     8 -> deleteDialog(nb)
+                    9 -> datePicker(activity, nb.datedAt) { picked ->
+                        activity.lifecycleScope.launch { DbWriter.read { db.setNotebookDate(nb.id, picked) }; onChanged() }
+                    }.show()
+                    10 -> importPdf(parent = nb)
                 }
                 true
             }
@@ -132,18 +180,47 @@ class NotebookActions(
             AlertDialog.Builder(activity).setTitle("Delete “${nb.title}”?")
                 .setMessage("This deletes $what. Earlier backups are not affected.")
                 .setPositiveButton("Delete") { _, _ ->
-                    activity.lifecycleScope.launch { DbWriter.read { db.deleteNotebook(nb.id) }; onChanged() }
+                    activity.lifecycleScope.launch {
+                        DbWriter.read { db.deleteNotebook(nb.id); PdfStore.deleteOrphans(activity) }
+                        onChanged()
+                    }
                 }.setNegativeButton("Cancel", null).show()
         }
+    }
+
+    /** Lets the user choose how a list is ordered; the choice is remembered under [prefKey]. */
+    fun sortDialog(prefKey: String, options: List<NotebookSort>) {
+        val current = sortFor(activity, prefKey, options.first())
+        AlertDialog.Builder(activity).setTitle("Sort by")
+            .setSingleChoiceItems(options.map { it.label }.toTypedArray(), options.indexOf(current)) { d, w ->
+                activity.getSharedPreferences("lists", Context.MODE_PRIVATE).edit().putString(prefKey, options[w].name).apply()
+                d.dismiss(); onChanged()
+            }.show()
     }
 
     private fun toast(s: String) = Toast.makeText(activity, s, Toast.LENGTH_LONG).show()
 
     companion object {
+        fun sortFor(c: Context, prefKey: String, default: NotebookSort): NotebookSort =
+            c.getSharedPreferences("lists", Context.MODE_PRIVATE).getString(prefKey, null)
+                ?.let { runCatching { NotebookSort.valueOf(it) }.getOrNull() } ?: default
+
+        /** "3 Nov 2026 · 12 pages · 2 sub-notebooks" — the date is the notebook's own (changeable) date. */
         fun subtitle(nb: Notebook, date: String): String = buildString {
-            append("${nb.pageCount} page${if (nb.pageCount == 1) "" else "s"}")
+            append(date)
+            append(" · ${nb.pageCount} page${if (nb.pageCount == 1) "" else "s"}")
             if (nb.childCount > 0) append(" · ${nb.childCount} sub-notebook${if (nb.childCount == 1) "" else "s"}")
-            append(" · $date")
+        }
+
+        /** Date picker for re-dating; keeps the original time of day. */
+        fun datePicker(c: Context, current: Long, onPick: (Long) -> Unit): DatePickerDialog {
+            val cal = Calendar.getInstance().apply { timeInMillis = current }
+            return DatePickerDialog(c, { _, y, m, d ->
+                cal.set(y, m, d)
+                onPick(cal.timeInMillis)
+            }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).apply {
+                setTitle("Notebook date")
+            }
         }
     }
 }

@@ -18,13 +18,44 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
             instance ?: synchronized(this) {
                 instance ?: NotesDatabase(context).also { instance = it }
             }
+
+        /** Imported PDFs. The PDF file itself lives in files/documents/<uuid>.pdf. */
+        private val DOCUMENT_SCHEMA = listOf(
+            """CREATE TABLE documents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uuid TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                page_count INTEGER NOT NULL,
+                created_at INTEGER NOT NULL)""",
+            """CREATE TABLE doc_pages (
+                doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                page_index INTEGER NOT NULL,
+                width REAL NOT NULL,
+                height REAL NOT NULL,
+                PRIMARY KEY (doc_id, page_index))""",
+            """CREATE TABLE doc_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                page_index INTEGER NOT NULL,
+                x0 REAL NOT NULL, y0 REAL NOT NULL, x1 REAL NOT NULL, y1 REAL NOT NULL,
+                target_page INTEGER,
+                uri TEXT)""",
+            "CREATE INDEX idx_doc_links_page ON doc_links(doc_id, page_index)",
+            """CREATE TABLE doc_outline (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                ord INTEGER NOT NULL,
+                level INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                target_page INTEGER NOT NULL)""",
+        )
 
         val SCHEMA = listOf(
             """CREATE TABLE notebooks (
@@ -35,8 +66,10 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 parent_id INTEGER REFERENCES notebooks(id) ON DELETE CASCADE,
-                sort_order INTEGER NOT NULL DEFAULT 0)""",
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                dated_at INTEGER NOT NULL DEFAULT 0)""",
             "CREATE INDEX idx_notebooks_parent ON notebooks(parent_id, sort_order)",
+        ) + DOCUMENT_SCHEMA + listOf(
             """CREATE TABLE pages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 uuid TEXT NOT NULL UNIQUE,
@@ -44,7 +77,9 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 position INTEGER NOT NULL,
                 template INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL)""",
+                updated_at INTEGER NOT NULL,
+                doc_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+                doc_page INTEGER NOT NULL DEFAULT 0)""",
             "CREATE INDEX idx_pages_notebook ON pages(notebook_id, position)",
             """CREATE TABLE strokes (
                 id INTEGER PRIMARY KEY,
@@ -56,6 +91,9 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 created_at INTEGER NOT NULL)""",
             "CREATE INDEX idx_strokes_page ON strokes(page_id)",
         )
+
+        /** Tables in dependency order (parents first) — used by backups. */
+        val TABLES = listOf("documents", "doc_pages", "doc_links", "doc_outline", "notebooks", "pages", "strokes")
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -75,6 +113,14 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             db.execSQL("ALTER TABLE notebooks ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
             db.execSQL("CREATE INDEX idx_notebooks_parent ON notebooks(parent_id, sort_order)")
         }
+        if (oldVersion < 3) {
+            // v3: user-settable notebook dates + imported PDFs.
+            db.execSQL("ALTER TABLE notebooks ADD COLUMN dated_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE notebooks SET dated_at = created_at")
+            DOCUMENT_SCHEMA.forEach(db::execSQL)
+            db.execSQL("ALTER TABLE pages ADD COLUMN doc_id INTEGER REFERENCES documents(id) ON DELETE SET NULL")
+            db.execSQL("ALTER TABLE pages ADD COLUMN doc_page INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     // ---------------------------------------------------------------- notebooks
@@ -83,7 +129,8 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         SELECT n.id, n.uuid, n.title, n.template, n.created_at, n.updated_at,
                (SELECT COUNT(*) FROM pages p WHERE p.notebook_id = n.id),
                n.parent_id, n.sort_order,
-               (SELECT COUNT(*) FROM notebooks c WHERE c.parent_id = n.id)
+               (SELECT COUNT(*) FROM notebooks c WHERE c.parent_id = n.id),
+               n.dated_at
         FROM notebooks n"""
 
     private fun queryNotebooks(where: String, order: String, args: Array<String>?): List<Notebook> {
@@ -93,19 +140,20 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 out += Notebook(
                     c.getLong(0), c.getString(1), c.getString(2), PageTemplate.fromId(c.getInt(3)),
                     c.getLong(4), c.getLong(5), c.getInt(6),
-                    if (c.isNull(7)) null else c.getLong(7), c.getInt(8), c.getInt(9)
+                    if (c.isNull(7)) null else c.getLong(7), c.getInt(8), c.getInt(9), c.getLong(10)
                 )
             }
         }
         return out
     }
 
-    /** Top-level notebooks (the library), most recently used first. */
-    fun listNotebooks(): List<Notebook> = queryNotebooks("n.parent_id IS NULL", "n.updated_at DESC", null)
+    /** Top-level notebooks (the library). */
+    fun listNotebooks(sort: NotebookSort = NotebookSort.RECENT): List<Notebook> =
+        queryNotebooks("n.parent_id IS NULL", sort.sql, null)
 
-    /** Direct sub-notebooks of [parentId], in the user's chosen order. */
-    fun listChildren(parentId: Long): List<Notebook> =
-        queryNotebooks("n.parent_id = ?", "n.sort_order, n.created_at, n.id", arrayOf(parentId.toString()))
+    /** Direct sub-notebooks of [parentId]; by default in the user's own order. */
+    fun listChildren(parentId: Long, sort: NotebookSort = NotebookSort.MANUAL): List<Notebook> =
+        queryNotebooks("n.parent_id = ?", sort.sql, arrayOf(parentId.toString()))
 
     fun getNotebook(id: Long): Notebook? = queryNotebooks("n.id = ?", "n.id", arrayOf(id.toString())).firstOrNull()
 
@@ -132,26 +180,52 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val now = System.currentTimeMillis()
-            val order = if (parentId == null) 0 else db.rawQuery(
-                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM notebooks WHERE parent_id=?", arrayOf(parentId.toString())
-            ).use { it.moveToFirst(); it.getInt(0) }
-            val id = db.insertOrThrow("notebooks", null, ContentValues().apply {
-                put("uuid", UUID.randomUUID().toString())
-                put("title", title)
-                put("template", template.id)
-                put("created_at", now)
-                put("updated_at", now)
-                if (parentId != null) put("parent_id", parentId) else putNull("parent_id")
-                put("sort_order", order)
-            })
+            val id = insertNotebookRow(db, title, template, parentId)
             insertPageRow(db, id, 0, template)
-            if (parentId != null) touchNotebookIn(db, parentId)
             db.setTransactionSuccessful()
             return id
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** A notebook whose pages are the pages of an imported PDF, one notebook page per PDF page. */
+    fun createNotebookFromDocument(title: String, parentId: Long?, docId: Long, pageCount: Int): Long {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val id = insertNotebookRow(db, title, PageTemplate.BLANK, parentId)
+            for (i in 0 until pageCount) insertPageRow(db, id, i, PageTemplate.BLANK, docId, i)
+            db.setTransactionSuccessful()
+            return id
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertNotebookRow(db: SQLiteDatabase, title: String, template: PageTemplate, parentId: Long?): Long {
+        val now = System.currentTimeMillis()
+        val order = if (parentId == null) 0 else db.rawQuery(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM notebooks WHERE parent_id=?", arrayOf(parentId.toString())
+        ).use { it.moveToFirst(); it.getInt(0) }
+        val id = db.insertOrThrow("notebooks", null, ContentValues().apply {
+            put("uuid", UUID.randomUUID().toString())
+            put("title", title)
+            put("template", template.id)
+            put("created_at", now)
+            put("updated_at", now)
+            if (parentId != null) put("parent_id", parentId) else putNull("parent_id")
+            put("sort_order", order)
+            put("dated_at", now)
+        })
+        if (parentId != null) touchNotebookIn(db, parentId)
+        return id
+    }
+
+    /** Re-dates a notebook (shown in lists and used by the date sort orders). */
+    fun setNotebookDate(id: Long, datedAt: Long) {
+        writableDatabase.update("notebooks", ContentValues().apply { put("dated_at", datedAt) }, "id=?", arrayOf(id.toString()))
+        touchNotebook(id)
     }
 
     /** Moves a sub-notebook up (-1) or down (+1) among its siblings. */
@@ -189,6 +263,84 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         writableDatabase.delete("notebooks", "id=?", arrayOf(id.toString()))
     }
 
+    // ---------------------------------------------------------------- imported PDFs
+
+    fun insertDocument(
+        uuid: String, title: String, sizes: List<Pair<Float, Float>>,
+        links: Map<Int, List<PdfLink>>, outline: List<OutlineEntry>,
+    ): Long {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val id = db.insertOrThrow("documents", null, ContentValues().apply {
+                put("uuid", uuid); put("title", title); put("page_count", sizes.size)
+                put("created_at", System.currentTimeMillis())
+            })
+            sizes.forEachIndexed { i, (w, h) ->
+                db.insertOrThrow("doc_pages", null, ContentValues().apply {
+                    put("doc_id", id); put("page_index", i); put("width", w); put("height", h)
+                })
+            }
+            for ((page, list) in links) for (l in list) {
+                db.insertOrThrow("doc_links", null, ContentValues().apply {
+                    put("doc_id", id); put("page_index", page)
+                    put("x0", l.left); put("y0", l.top); put("x1", l.right); put("y1", l.bottom)
+                    if (l.targetPage != null) put("target_page", l.targetPage) else putNull("target_page")
+                    if (l.uri != null) put("uri", l.uri) else putNull("uri")
+                })
+            }
+            outline.forEachIndexed { i, e ->
+                db.insertOrThrow("doc_outline", null, ContentValues().apply {
+                    put("doc_id", id); put("ord", i); put("level", e.level); put("title", e.title)
+                    put("target_page", e.targetPage)
+                })
+            }
+            db.setTransactionSuccessful()
+            return id
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getDocument(id: Long): PdfDocumentInfo? = readableDatabase.rawQuery(
+        "SELECT id, uuid, title, page_count FROM documents WHERE id=?", arrayOf(id.toString())
+    ).use { if (it.moveToFirst()) PdfDocumentInfo(it.getLong(0), it.getString(1), it.getString(2), it.getInt(3)) else null }
+
+    fun listDocuments(): List<PdfDocumentInfo> = readableDatabase.rawQuery(
+        "SELECT id, uuid, title, page_count FROM documents", null
+    ).use { c -> buildList { while (c.moveToNext()) add(PdfDocumentInfo(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3))) } }
+
+    /** Size of a PDF page in points, as displayed (rotation applied). */
+    fun docPageSize(docId: Long, pageIndex: Int): Pair<Float, Float>? = readableDatabase.rawQuery(
+        "SELECT width, height FROM doc_pages WHERE doc_id=? AND page_index=?", arrayOf(docId.toString(), pageIndex.toString())
+    ).use { if (it.moveToFirst()) it.getFloat(0) to it.getFloat(1) else null }
+
+    fun docLinks(docId: Long, pageIndex: Int): List<PdfLink> = readableDatabase.rawQuery(
+        "SELECT x0, y0, x1, y1, target_page, uri FROM doc_links WHERE doc_id=? AND page_index=?",
+        arrayOf(docId.toString(), pageIndex.toString())
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(PdfLink(
+                c.getFloat(0), c.getFloat(1), c.getFloat(2), c.getFloat(3),
+                if (c.isNull(4)) null else c.getInt(4), if (c.isNull(5)) null else c.getString(5)
+            ))
+        }
+    }
+
+    fun docOutline(docId: Long): List<OutlineEntry> = readableDatabase.rawQuery(
+        "SELECT level, title, target_page FROM doc_outline WHERE doc_id=? ORDER BY ord", arrayOf(docId.toString())
+    ).use { c -> buildList { while (c.moveToNext()) add(OutlineEntry(c.getInt(0), c.getString(1), c.getInt(2))) } }
+
+    /** Removes PDFs no page uses any more; returns their uuids so the files can be deleted. */
+    fun deleteOrphanDocuments(): List<String> {
+        val db = writableDatabase
+        val orphans = db.rawQuery(
+            "SELECT id, uuid FROM documents d WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.doc_id = d.id)", null
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0) to c.getString(1)) } }
+        for ((id, _) in orphans) db.delete("documents", "id=?", arrayOf(id.toString()))
+        return orphans.map { it.second }
+    }
+
     fun touchNotebook(id: Long) = touchNotebookIn(writableDatabase, id)
 
     // ---------------------------------------------------------------- pages
@@ -196,11 +348,14 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     fun listPages(notebookId: Long): List<Page> {
         val out = ArrayList<Page>()
         readableDatabase.rawQuery(
-            "SELECT id, uuid, notebook_id, position, template FROM pages WHERE notebook_id=? ORDER BY position",
+            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page FROM pages WHERE notebook_id=? ORDER BY position",
             arrayOf(notebookId.toString())
         ).use { c ->
             while (c.moveToNext()) {
-                out += Page(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3), PageTemplate.fromId(c.getInt(4)))
+                out += Page(
+                    c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3), PageTemplate.fromId(c.getInt(4)),
+                    if (c.isNull(5)) null else c.getLong(5), c.getInt(6)
+                )
             }
         }
         return out
@@ -247,7 +402,10 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         }, "id=?", arrayOf(pageId.toString()))
     }
 
-    private fun insertPageRow(db: SQLiteDatabase, notebookId: Long, position: Int, template: PageTemplate): Long {
+    private fun insertPageRow(
+        db: SQLiteDatabase, notebookId: Long, position: Int, template: PageTemplate,
+        docId: Long? = null, docPage: Int = 0,
+    ): Long {
         val now = System.currentTimeMillis()
         return db.insertOrThrow("pages", null, ContentValues().apply {
             put("uuid", UUID.randomUUID().toString())
@@ -256,6 +414,8 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             put("template", template.id)
             put("created_at", now)
             put("updated_at", now)
+            if (docId != null) put("doc_id", docId) else putNull("doc_id")
+            put("doc_page", docPage)
         })
     }
 

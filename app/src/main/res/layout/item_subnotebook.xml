@@ -57,13 +57,10 @@
         android:textSize="20sp"
         tools:text="›" />
 
-    <TextView
+    <ImageView
         android:id="@+id/menu"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:contentDescription="Sub-notebook options"
-        android:gravity="center"
-        android:text="⋮"
-        android:textColor="@color/ink"
-        android:textSize="22sp" />
+        style="@style/IconButton"
+        android:layout_marginEnd="0dp"
+        android:src="@drawable/ic_more"
+        android:contentDescription="Sub-notebook options" />
 </LinearLayout>

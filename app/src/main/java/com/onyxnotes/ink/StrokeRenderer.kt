@@ -1,9 +1,11 @@
 package com.onyxnotes.ink
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import com.onyxnotes.data.PageGeometry
 import com.onyxnotes.data.PageTemplate
 import com.onyxnotes.data.PenType
@@ -140,8 +142,22 @@ object PageRenderer {
         }
     }
 
-    fun drawPage(canvas: Canvas, template: PageTemplate, strokes: List<Stroke>) {
-        drawBackground(canvas, template)
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val pdfBorder = Paint().apply { style = Paint.Style.STROKE; color = Color.rgb(0xCC, 0xCC, 0xCC); strokeWidth = 1f }
+
+    /**
+     * Draws a full page in page coordinates. [pdf] (if any) is an imported PDF page rendered to a
+     * bitmap, drawn into [pdfRect] (page units) between the background and the ink.
+     */
+    fun drawPage(
+        canvas: Canvas, template: PageTemplate, strokes: List<Stroke>,
+        pdf: Bitmap? = null, pdfRect: RectF? = null,
+    ) {
+        drawBackground(canvas, if (pdfRect != null) PageTemplate.BLANK else template)
+        if (pdfRect != null) {
+            if (pdf != null) canvas.drawBitmap(pdf, null, pdfRect, bitmapPaint)
+            canvas.drawRect(pdfRect, pdfBorder)
+        }
         for (s in strokes) StrokeRenderer.draw(canvas, s)
     }
 }

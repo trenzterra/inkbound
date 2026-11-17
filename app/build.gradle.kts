@@ -100,6 +100,10 @@ dependencies {
     // Lets the Onyx SDK reach the hidden framework APIs it needs on Android 9+.
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
 
+    // Reads PDF links and the table of contents when importing a PDF (rendering uses Android's
+    // built-in PdfRenderer; Android 13 on the Air 4C has no link API of its own).
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.test:core:1.6.1")

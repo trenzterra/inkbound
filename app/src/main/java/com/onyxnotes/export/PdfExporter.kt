@@ -6,7 +6,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.onyxnotes.data.Notebook
 import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.data.PageGeometry
-import com.onyxnotes.ink.PageRenderer
+import com.onyxnotes.pdf.PageComposer
 import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -38,7 +38,8 @@ object PdfExporter {
                     val pdfPage = doc.startPage(info)
                     val c = pdfPage.canvas
                     c.scale(s, s)
-                    PageRenderer.drawPage(c, page.template, db.loadStrokes(page.id))
+                    // PDF backgrounds are embedded as 2.5x images: sharp in print, reasonable file size.
+                    PageComposer.draw(context, c, page, db.loadStrokes(page.id), s * 2.5f)
                     doc.finishPage(pdfPage)
                 }
             }

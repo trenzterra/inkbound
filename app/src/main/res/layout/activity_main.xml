@@ -21,8 +21,10 @@
             android:textSize="26sp"
             android:textStyle="bold" />
 
-        <TextView android:id="@+id/backup" style="@style/ToolButton" android:text="Backup &amp; export" />
-        <TextView android:id="@+id/newNotebook" style="@style/ToolButton" android:layout_marginEnd="0dp" android:text="+ New notebook" />
+        <TextView android:id="@+id/sort" style="@style/LabeledButton" android:drawableStart="@drawable/ic_sort" android:text="Recently edited" />
+        <TextView android:id="@+id/importPdf" style="@style/LabeledButton" android:drawableStart="@drawable/ic_import" android:text="Import PDF" />
+        <TextView android:id="@+id/backup" style="@style/LabeledButton" android:drawableStart="@drawable/ic_cloud" android:text="Backup" />
+        <TextView android:id="@+id/newNotebook" style="@style/LabeledButton" android:layout_marginEnd="0dp" android:drawableStart="@drawable/ic_add" android:text="New notebook" />
     </LinearLayout>
 
     <View android:layout_width="match_parent" android:layout_height="2dp" android:background="@color/rule" />

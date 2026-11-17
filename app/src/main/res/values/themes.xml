@@ -35,6 +35,45 @@
         <item name="android:focusable">true</item>
     </style>
 
+    <!-- Icon-only toolbar button (undo, page arrows…). -->
+    <style name="IconButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:padding">11dp</item>
+        <item name="android:layout_marginEnd">2dp</item>
+        <item name="android:scaleType">fitCenter</item>
+        <item name="android:tint">@color/tool_text</item>
+        <item name="android:background">@drawable/tool_bg_flat</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <!-- Pen / tool button: icon with a small label underneath. -->
+    <style name="PenButton">
+        <item name="android:layout_width">70dp</item>
+        <item name="android:layout_height">62dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingTop">7dp</item>
+        <item name="android:paddingBottom">5dp</item>
+        <item name="android:drawablePadding">3dp</item>
+        <item name="android:drawableTint">@color/tool_text</item>
+        <item name="android:textColor">@color/tool_text</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:background">@drawable/tool_bg_flat</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <!-- Text button with a leading icon (library / list headers). -->
+    <style name="LabeledButton" parent="ToolButton">
+        <item name="android:drawablePadding">8dp</item>
+        <item name="android:drawableTint">@color/tool_text</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">14dp</item>
+    </style>
+
     <style name="ActionButton" parent="ToolButton">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">56dp</item>
@@ -43,6 +82,8 @@
         <item name="android:layout_marginBottom">8dp</item>
         <item name="android:layout_marginEnd">0dp</item>
         <item name="android:textSize">17sp</item>
+        <item name="android:drawablePadding">14dp</item>
+        <item name="android:drawableTint">@color/tool_text</item>
     </style>
 
     <style name="SectionHeader">

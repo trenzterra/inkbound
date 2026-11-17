@@ -1,10 +1,13 @@
 package com.onyxnotes.ui
 
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.GridLayout
@@ -19,16 +22,21 @@ import com.onyxnotes.backup.AutoBackup
 import com.onyxnotes.data.DbWriter
 import com.onyxnotes.data.Notebook
 import com.onyxnotes.data.NotesDatabase
+import com.onyxnotes.data.OutlineEntry
 import com.onyxnotes.data.Page
+import com.onyxnotes.data.PdfLink
 import com.onyxnotes.data.PageTemplate
 import com.onyxnotes.data.PenType
 import com.onyxnotes.data.Stroke
 import com.onyxnotes.databinding.ActivityNotebookBinding
 import com.onyxnotes.export.PdfExporter
 import com.onyxnotes.ink.InkCanvasView
+import com.onyxnotes.pdf.PageComposer
+import com.onyxnotes.pdf.PdfStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
@@ -56,6 +64,13 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private val undo = ArrayDeque<Action>()
     private val redo = ArrayDeque<Action>()
+
+    // Imported-PDF state for the page on screen.
+    private var pdfLinks: List<PdfLink> = emptyList()
+    private var pdfRect: RectF? = null
+    private var pdfUuid: String? = null
+    /** Pages to return to after following links ("back"). */
+    private val linkHistory = ArrayDeque<Int>()
 
     private val penButtons by lazy {
         mapOf(
@@ -142,7 +157,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             }
         }
         b.eraser.setOnClickListener { eraser = !eraser; applyPen() }
-        b.color.setOnClickListener { colorDialog() }
+        b.colorButton.setOnClickListener { colorDialog() }
         b.width.setOnClickListener { widthDialog() }
         b.undo.setOnClickListener { doUndo() }
         b.redo.setOnClickListener { doRedo() }
@@ -151,6 +166,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.pageLabel.setOnClickListener { jumpDialog() }
         b.addPage.setOnClickListener { addPage(pageIndex + 1) }
         b.more.setOnClickListener { moreMenu(it) }
+        b.linkBack.setOnClickListener { linkHistory.removeLastOrNull()?.let { goTo(it) }; updateNav() }
+        b.toc.setOnClickListener { tocDialog() }
     }
 
     private fun applyPen() {
@@ -163,7 +180,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             setStroke(3, Color.BLACK)
         }
         b.color.background = swatch
-        b.width.text = formatWidth(pens.width(pen))
+        b.width.setImageDrawable(
+            StrokeSampleDrawable(pen, pens.color(pen), StrokeSampleDrawable.previewPx(pens.width(pen), resources.displayMetrics.density))
+        )
         b.canvas.setPen(pen, pens.color(pen), pens.width(pen))
         b.canvas.setEraserTool(eraser)
     }
@@ -174,7 +193,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             val path = DbWriter.read { db.ancestry(notebook.id) }
             b.title.text = path.joinToString(" › ") { it.title }.ifEmpty { notebook.title }
             val subs = DbWriter.read { db.getNotebook(notebook.id)?.childCount ?: 0 }
-            b.subNotebooks.text = if (subs > 0) "☰ Sub-notebooks ($subs)" else "☰ Sub-notebooks"
+            b.subNotebooks.contentDescription = if (subs > 0) "Sub-notebooks ($subs)" else "Sub-notebooks"
         }
     }
 
@@ -194,13 +213,13 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             .setNegativeButton("Cancel", null).create())
     }
 
-    private fun formatWidth(w: Float) = if (w % 1f == 0f) "${w.toInt()}" else "$w"
-
     private fun updateNav() {
         b.pageLabel.text = getString(R.string.page_of, pageIndex + 1, pages.size)
         b.prev.isEnabled = pageIndex > 0
         b.undo.isEnabled = undo.isNotEmpty()
         b.redo.isEnabled = redo.isNotEmpty()
+        b.linkBack.visibility = if (linkHistory.isEmpty()) View.GONE else View.VISIBLE
+        linkHistory.lastOrNull()?.let { b.linkBack.contentDescription = "Back to page ${it + 1}" }
         b.lowLatencyBadge.visibility = if (b.canvas.isLowLatency) View.GONE else View.VISIBLE
     }
 
@@ -223,11 +242,114 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         undo.clear(); redo.clear()
         lifecycleScope.launch {
             val strokes = DbWriter.read { db.loadStrokes(page.id) }
+            val rect = DbWriter.read { PageComposer.pdfRect(this@NotebookActivity, page) }
+            val uuid = page.docId?.let { DbWriter.read { db.getDocument(it)?.uuid } }
+            val links = page.docId?.let { DbWriter.read { db.docLinks(it, page.docPage) } }.orEmpty()
+            // Render the PDF page off the main thread, then show everything in one screen refresh.
+            val bmp = if (rect != null && uuid != null) renderPdf(uuid, page.docPage, rect) else null
             if (pages.getOrNull(pageIndex)?.id != page.id) return@launch
-            b.canvas.showPage(page.id, page.template, strokes)
+            pdfRect = rect; pdfUuid = uuid; pdfLinks = links
+            b.canvas.showPage(page.id, page.template, strokes, bmp, rect)
             updateNav()
+            updateToc(page)
+            prefetch(index + 1)
         }
         updateNav()
+    }
+
+    private suspend fun renderPdf(uuid: String, docPage: Int, rect: RectF) = withContext(Dispatchers.IO) {
+        val s = b.canvas.pxPerUnit
+        PdfStore.render(this@NotebookActivity, uuid, docPage, (rect.width() * s).roundToInt(), (rect.height() * s).roundToInt())
+    }
+
+    /** Renders the next PDF page in the background so turning the page is instant. */
+    private fun prefetch(index: Int) {
+        val page = pages.getOrNull(index) ?: return
+        val docId = page.docId ?: return
+        lifecycleScope.launch {
+            val rect = DbWriter.read { PageComposer.pdfRect(this@NotebookActivity, page) } ?: return@launch
+            val uuid = DbWriter.read { db.getDocument(docId)?.uuid } ?: return@launch
+            renderPdf(uuid, page.docPage, rect)
+        }
+    }
+
+    override fun onPageScaleChanged(pxPerUnit: Float) {
+        val rect = pdfRect ?: return
+        val uuid = pdfUuid ?: return
+        val page = pages.getOrNull(pageIndex) ?: return
+        lifecycleScope.launch {
+            val bmp = renderPdf(uuid, page.docPage, rect)
+            if (pages.getOrNull(pageIndex)?.id == page.id) b.canvas.setPdfBitmap(bmp)
+        }
+    }
+
+    // ------------------------------------------------------------------ PDF links & contents
+
+    /** Finger tap on the page: follow a PDF link if there is one under the finger. */
+    override fun onTap(pageX: Float, pageY: Float): Boolean {
+        val rect = pdfRect ?: return false
+        if (pdfLinks.isEmpty()) return false
+        val nx = (pageX - rect.left) / rect.width()
+        val ny = (pageY - rect.top) / rect.height()
+        val slop = 0.012f // be generous: fingers are wider than a link's text
+        val hit = pdfLinks
+            .filter { nx >= it.left - slop && nx <= it.right + slop && ny >= it.top - slop && ny <= it.bottom + slop }
+            .minByOrNull { (it.right - it.left) * (it.bottom - it.top) } ?: return false
+        val page = pages[pageIndex]
+        when {
+            hit.targetPage != null -> jumpToDocPage(page.docId!!, hit.targetPage, remember = true)
+            hit.uri != null -> openExternal(hit.uri)
+        }
+        return true
+    }
+
+    private fun jumpToDocPage(docId: Long, docPage: Int, remember: Boolean) {
+        val target = pages.indexOfFirst { it.docId == docId && it.docPage == docPage }
+        if (target < 0) { toast("That page of the PDF has been deleted from this notebook"); return }
+        if (target == pageIndex) return
+        if (remember) {
+            linkHistory.addLast(pageIndex)
+            while (linkHistory.size > 30) linkHistory.removeFirst()
+        }
+        goTo(target)
+    }
+
+    private fun openExternal(uri: String) {
+        show(AlertDialog.Builder(this).setTitle("Open link?").setMessage(uri)
+            .setPositiveButton("Open") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
+                } catch (e: ActivityNotFoundException) {
+                    toast("No app on this device can open this link")
+                }
+            }
+            .setNegativeButton("Cancel", null).create())
+    }
+
+    private var tocEntries: List<OutlineEntry> = emptyList()
+    private var tocDocId: Long? = null
+
+    private fun updateToc(page: Page) {
+        val docId = page.docId
+        if (docId == tocDocId) { b.toc.visibility = if (tocEntries.isEmpty()) View.GONE else View.VISIBLE; return }
+        lifecycleScope.launch {
+            tocEntries = docId?.let { DbWriter.read { db.docOutline(it) } }.orEmpty()
+            tocDocId = docId
+            b.toc.visibility = if (tocEntries.isEmpty()) View.GONE else View.VISIBLE
+        }
+    }
+
+    /** The imported PDF's own table of contents (bookmarks). */
+    private fun tocDialog() {
+        val docId = tocDocId ?: return
+        val current = pages.getOrNull(pageIndex)?.docPage ?: 0
+        val labels = tocEntries.map { "    ".repeat(it.level.coerceAtMost(6)) + it.title + "   · p.${it.targetPage + 1}" }.toTypedArray()
+        val selected = tocEntries.indexOfLast { it.targetPage <= current }
+        show(AlertDialog.Builder(this).setTitle("Contents")
+            .setSingleChoiceItems(labels, selected) { d, which ->
+                d.dismiss(); jumpToDocPage(docId, tocEntries[which].targetPage, remember = true)
+            }
+            .setNegativeButton("Close", null).create())
     }
 
     private fun goTo(index: Int) {
@@ -248,7 +370,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         val page = pages[pageIndex]
         confirm("Delete page ${pageIndex + 1}?", "Its handwriting will be removed permanently.") {
             lifecycleScope.launch {
-                DbWriter.read { db.deletePage(page) }
+                DbWriter.read { db.deletePage(page); PdfStore.deleteOrphans(this@NotebookActivity) }
+                linkHistory.clear()
                 val target = pageIndex.coerceAtMost(pages.size - 2)
                 loadPages(target.coerceAtLeast(0))
             }
@@ -353,16 +476,38 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         show(dialog)
     }
 
+    /** Thickness picker: each option is drawn as a sample stroke in the pen's colour. */
     private fun widthDialog() {
         val pen = pens.pen
-        val labels = PenSettings.WIDTHS.map { formatWidth(it) }.toTypedArray()
-        val current = PenSettings.WIDTHS.indexOfFirst { it == pens.width(pen) }
-        val dialog = AlertDialog.Builder(this).setTitle("${pen.label} thickness")
-            .setSingleChoiceItems(labels, current) { d, which ->
-                pens.setWidth(pen, PenSettings.WIDTHS[which]); d.dismiss()
+        val density = resources.displayMetrics.density
+        lateinit var dialog: AlertDialog
+        val list = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        for (w in PenSettings.WIDTHS) {
+            val row = android.widget.ImageView(this).apply {
+                setImageDrawable(StrokeSampleDrawable(pen, pens.color(pen), StrokeSampleDrawable.previewPx(w, density)))
+                setBackgroundResource(R.drawable.tool_bg_flat)
+                isSelected = w == pens.width(pen)
+                setPadding(dp(18), dp(6), dp(18), dp(6))
+                contentDescription = "Thickness $w"
+                setOnClickListener { pens.setWidth(pen, w); dialog.dismiss() }
             }
+            list.addView(row, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dp(46)))
+        }
+        dialog = AlertDialog.Builder(this).setTitle("${pen.label} thickness")
+            .setView(android.widget.ScrollView(this).apply { addView(list) })
             .setNegativeButton("Close", null).create()
         show(dialog)
+    }
+
+    private fun dateDialog() {
+        show(NotebookActions.datePicker(this, notebook.datedAt) { picked ->
+            notebook = notebook.copy(datedAt = picked)
+            DbWriter.write { db.setNotebookDate(notebook.id, picked) }
+            toast("Notebook dated ${java.text.DateFormat.getDateInstance().format(java.util.Date(picked))}")
+        })
     }
 
     private fun jumpDialog() {
@@ -418,6 +563,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             menu.add(0, 6, 0, "Export as PDF (with sub-notebooks)…")
             menu.add(0, 7, 0, "Rename notebook…")
             menu.add(0, 8, 0, "New sub-notebook…")
+            menu.add(0, 9, 0, "Change notebook date…")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> addPage(pageIndex)
@@ -428,6 +574,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     6 -> exportPdf.launch(PdfExporter.fileNameFor(notebook))
                     7 -> renameDialog()
                     8 -> newSubNotebookDialog()
+                    9 -> dateDialog()
                 }
                 true
             }

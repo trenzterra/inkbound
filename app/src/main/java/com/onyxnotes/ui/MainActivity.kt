@@ -13,16 +13,22 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.onyxnotes.data.DbWriter
 import com.onyxnotes.data.Notebook
+import com.onyxnotes.data.NotebookSort
 import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.data.PageGeometry
 import com.onyxnotes.databinding.ActivityMainBinding
 import com.onyxnotes.databinding.ItemNotebookBinding
-import com.onyxnotes.ink.PageRenderer
+import com.onyxnotes.pdf.PageComposer
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val SORT_KEY = "sort_library"
+        private val LIBRARY_SORTS = listOf(NotebookSort.RECENT, NotebookSort.DATE_NEW, NotebookSort.DATE_OLD, NotebookSort.NAME)
+    }
 
     private lateinit var b: ActivityMainBinding
     private lateinit var db: NotesDatabase
@@ -42,6 +48,8 @@ class MainActivity : AppCompatActivity() {
         b.list.itemAnimator = null // no animations on e-ink
 
         b.newNotebook.setOnClickListener { actions.newNotebookDialog() }
+        b.importPdf.setOnClickListener { actions.importPdf() }
+        b.sort.setOnClickListener { actions.sortDialog(SORT_KEY, LIBRARY_SORTS) }
         b.backup.setOnClickListener { startActivity(android.content.Intent(this, BackupActivity::class.java)) }
     }
 
@@ -52,7 +60,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun refresh() {
         lifecycleScope.launch {
-            val list = DbWriter.read { db.listNotebooks() }
+            val sort = NotebookActions.sortFor(this@MainActivity, SORT_KEY, NotebookSort.RECENT)
+            val list = DbWriter.read { db.listNotebooks(sort) }
+            b.sort.text = sort.label
             adapter.submit(list)
             b.empty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         }
@@ -79,7 +89,7 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(h: Holder, position: Int) {
             val nb = items[position]
             h.v.title.text = nb.title
-            h.v.subtitle.text = NotebookActions.subtitle(nb, dateFmt.format(Date(nb.updatedAt)))
+            h.v.subtitle.text = NotebookActions.subtitle(nb, dateFmt.format(Date(nb.datedAt)))
             h.v.root.setOnClickListener { actions.open(nb) }
             h.v.root.setOnLongClickListener { actions.menu(it, nb); true }
             h.v.menu.setOnClickListener { actions.menu(it, nb) }
@@ -103,8 +113,9 @@ class MainActivity : AppCompatActivity() {
         val h = (w * PageGeometry.HEIGHT / PageGeometry.WIDTH).toInt()
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        c.scale(w / PageGeometry.WIDTH, w / PageGeometry.WIDTH)
-        PageRenderer.drawPage(c, page.template, db.loadStrokes(page.id))
+        val scale = w / PageGeometry.WIDTH
+        c.scale(scale, scale)
+        PageComposer.draw(this, c, page, db.loadStrokes(page.id), scale)
         return bmp
     }
 }

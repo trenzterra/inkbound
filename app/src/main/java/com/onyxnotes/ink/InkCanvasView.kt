@@ -36,6 +36,10 @@ class InkCanvasView @JvmOverloads constructor(
         fun onStrokesErased(strokes: List<Stroke>)
         /** Finger swipe: +1 next page, -1 previous page. */
         fun onSwipe(direction: Int)
+        /** Finger tap at a point in page units (used to follow PDF links). Return true if handled. */
+        fun onTap(pageX: Float, pageY: Float): Boolean = false
+        /** The on-screen size of the page changed; [pxPerUnit] = device pixels per page unit. */
+        fun onPageScaleChanged(pxPerUnit: Float) {}
     }
 
     var listener: Listener? = null
@@ -44,6 +48,8 @@ class InkCanvasView @JvmOverloads constructor(
     private var pageId: Long = -1
     private var template = PageTemplate.BLANK
     private val strokes = ArrayList<Stroke>()
+    private var pdfBitmap: android.graphics.Bitmap? = null
+    private var pdfRect: RectF? = null
 
     private var pen = PenType.BALLPOINT
     private var color = Color.BLACK
@@ -80,7 +86,9 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
+        val oldScale = scale
         layoutPage(width, height)
+        if (oldScale != scale) listener?.onPageScaleChanged(scale)
         rebuildContent()
         input?.let {
             it.setDrawingArea(Rect(pageRect.left.toInt(), pageRect.top.toInt(), pageRect.right.toInt(), pageRect.bottom.toInt()))
@@ -123,13 +131,31 @@ class InkCanvasView @JvmOverloads constructor(
 
     // ------------------------------------------------------------------ public API
 
-    fun showPage(pageId: Long, template: PageTemplate, pageStrokes: List<Stroke>) {
+    /** Device pixels per page unit at the current size (for rendering PDF pages sharply). */
+    val pxPerUnit: Float get() = scale
+
+    /**
+     * Shows a page. For pages of an imported PDF, [pdf] is the PDF page bitmap and [pdfArea] where it
+     * sits (page units); the bitmap can be replaced later with [setPdfBitmap].
+     */
+    fun showPage(
+        pageId: Long, template: PageTemplate, pageStrokes: List<Stroke>,
+        pdf: android.graphics.Bitmap? = null, pdfArea: RectF? = null,
+    ) {
         this.pageId = pageId
         this.template = template
+        this.pdfBitmap = pdf
+        this.pdfRect = pdfArea
         strokes.clear()
         strokes.addAll(pageStrokes)
         rebuildContent()
         refreshSurface()
+    }
+
+    fun setPdfBitmap(pdf: android.graphics.Bitmap?) {
+        if (pdfRect == null) return
+        pdfBitmap = pdf
+        rebuildContent(); refreshSurface()
     }
 
     fun setTemplate(template: PageTemplate) {
@@ -186,7 +212,7 @@ class InkCanvasView @JvmOverloads constructor(
         c.save()
         c.concat(pageToView)
         c.clipRect(0f, 0f, PageGeometry.WIDTH, PageGeometry.HEIGHT)
-        PageRenderer.drawPage(c, template, strokes)
+        PageRenderer.drawPage(c, template, strokes, pdfBitmap, pdfRect)
         c.restore()
     }
 
@@ -347,6 +373,11 @@ class InkCanvasView @JvmOverloads constructor(
 
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            val pt = floatArrayOf(e.x, e.y)
+            viewToPage.mapPoints(pt)
+            return listener?.onTap(pt[0], pt[1]) == true
+        }
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             val start = e1 ?: return false
             val dx = e2.x - start.x
