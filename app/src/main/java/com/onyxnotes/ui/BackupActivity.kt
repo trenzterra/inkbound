@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
@@ -29,11 +28,11 @@ class BackupActivity : AppCompatActivity() {
 
     // ---- pickers (system file picker: OneDrive / Google Drive appear here when their apps are installed)
 
-    private val pdfZip = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+    private val pdfZip = registerForActivityResult(Pickers.CreateDocument("application/zip")) { uri ->
         uri?.let { u -> work("Exporting PDFs…") { contentResolver.openOutputStream(u)!!.use { PdfExporter.writeAllAsZip(this, it) }; "All notebooks exported" } }
     }
 
-    private val pdfFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    private val pdfFolder = registerForActivityResult(Pickers.OpenDocumentTree()) { uri ->
         uri?.let { u ->
             work("Exporting PDFs…") {
                 val dir = DocumentFile.fromTreeUri(this, u) ?: error("Folder not accessible")
@@ -43,17 +42,17 @@ class BackupActivity : AppCompatActivity() {
         }
     }
 
-    private val backupFile = registerForActivityResult(ActivityResultContracts.CreateDocument(BackupManager.MIME)) { uri ->
+    private val backupFile = registerForActivityResult(Pickers.CreateDocument(BackupManager.MIME)) { uri ->
         uri?.let { u ->
             checkWork("Backing up…") {
-                contentResolver.openOutputStream(u, "wt")!!.use { BackupManager.writeBackup(this, it) }
+                contentResolver.openOutputStream(u, "wt")!!.use { BackupManager.writeBackup(this, it, AutoBackup.includePdfs(this)) }
                 // Read the saved file back and check it, so you know it can be restored.
                 contentResolver.openInputStream(u)!!.use { BackupManager.check(this, it) }
             }
         }
     }
 
-    private val restoreFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val restoreFile = registerForActivityResult(Pickers.OpenDocument()) { uri ->
         uri?.let { u ->
             AlertDialog.Builder(this).setTitle("Restore from backup?")
                 .setMessage("Notebooks in the backup are added. If a notebook exists in both, the newer copy is kept. Nothing else is deleted.")
@@ -66,7 +65,7 @@ class BackupActivity : AppCompatActivity() {
         }
     }
 
-    private val checkFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val checkFile = registerForActivityResult(Pickers.OpenDocument()) { uri ->
         uri?.let { u -> checkWork("Checking backup…") { contentResolver.openInputStream(u)!!.use { BackupManager.check(this, it) } } }
     }
 
@@ -89,7 +88,7 @@ class BackupActivity : AppCompatActivity() {
         }
     }
 
-    private val cloudTarget = registerForActivityResult(ActivityResultContracts.CreateDocument(BackupManager.MIME)) { uri ->
+    private val cloudTarget = registerForActivityResult(Pickers.CreateDocument(BackupManager.MIME)) { uri ->
         uri ?: return@registerForActivityResult
         AutoBackup.setCloudTarget(this, uri, displayName(uri))
         work("Backing up to cloud…") { AutoBackup.runBackup(this, force = true).getOrThrow() }
@@ -104,7 +103,12 @@ class BackupActivity : AppCompatActivity() {
         b.exportPdfZip.setOnClickListener { pdfZip.launch("OnyxNotes-PDFs-${today()}.zip") }
         b.exportPdfFolder.setOnClickListener { pdfFolder.launch(null) }
         b.backupToFile.setOnClickListener { backupFile.launch(BackupManager.suggestedFileName()) }
-        b.shareBackup.setOnClickListener { shareBackup() }
+        b.shareBackup.setOnClickListener { shareBackup(null) }
+        b.uploadDrive.setOnClickListener { shareBackup(Pickers.DRIVE_PACKAGE) }
+        b.uploadOneDrive.setOnClickListener { shareBackup(Pickers.ONEDRIVE_PACKAGE) }
+        b.cloudHelp.setOnClickListener { cloudDiagnosis() }
+        b.includePdfs.isChecked = AutoBackup.includePdfs(this)
+        b.includePdfs.setOnCheckedChangeListener { _, on -> AutoBackup.setIncludePdfs(this, on) }
         b.restore.setOnClickListener { restoreFile.launch(arrayOf("*/*")) }
         b.checkBackup.setOnClickListener { checkFile.launch(arrayOf("*/*")) }
 
@@ -132,6 +136,34 @@ class BackupActivity : AppCompatActivity() {
         b.interval.text = "Every ${AutoBackup.intervalHours(this)} hours"
         b.interval.isEnabled = AutoBackup.isEnabled(this)
         b.stopCloud.isEnabled = AutoBackup.cloudUri(this) != null
+        b.uploadDrive.visibility = if (Pickers.isInstalled(this, Pickers.DRIVE_PACKAGE)) android.view.View.VISIBLE else android.view.View.GONE
+        b.uploadOneDrive.visibility = if (Pickers.isInstalled(this, Pickers.ONEDRIVE_PACKAGE)) android.view.View.VISIBLE else android.view.View.GONE
+    }
+
+    /** Explains, for this device, why Drive / OneDrive may not appear in the file picker. */
+    private fun cloudDiagnosis() {
+        val providers = Pickers.storageProviders(this)
+        fun line(name: String, pkg: String): String {
+            val installed = Pickers.isInstalled(this, pkg)
+            val provides = providers.any { it.second == pkg }
+            return when {
+                !installed -> "✗ $name app is not installed. Install it from the Play Store (Settings → Apps → enable Google Play on Boox) and sign in."
+                !provides -> "• $name app is installed but isn't offering storage to other apps yet. Open it once and sign in, then try again."
+                else -> "✓ $name is available. In the file picker tap ☰ (top left) and choose “$name”."
+            }
+        }
+        val picker = Pickers.defaultPickerIfNotStandard(this)
+        val msg = buildString {
+            append(line("Google Drive", Pickers.DRIVE_PACKAGE)).append("\n\n")
+            append(line("OneDrive", Pickers.ONEDRIVE_PACKAGE)).append("\n\n")
+            append(when (picker) {
+                null -> "✓ This device has Android's standard file picker, which OnyxNotes now always uses. Cloud storage is listed in its ☰ menu."
+                "none" -> "✗ This device has no file picker that can save to other apps. Use “Upload backup to Google Drive / OneDrive” instead."
+                else -> "✗ This device only has its own file picker (“$picker”), which may show local storage only. Use “Upload backup to Google Drive / OneDrive” instead; automatic cloud backup needs a picker that lists the cloud app."
+            })
+            append("\n\nStorage the picker can show: ").append(providers.joinToString { it.first }.ifEmpty { "none found" })
+        }
+        AlertDialog.Builder(this).setTitle("Google Drive & OneDrive").setMessage(msg).setPositiveButton("OK", null).show()
     }
 
     private fun intervalDialog() {
@@ -144,20 +176,32 @@ class BackupActivity : AppCompatActivity() {
             }.show()
     }
 
-    /** Writes a backup to the cache and opens the share sheet (OneDrive, Drive, email, …). */
-    private fun shareBackup() {
+    /**
+     * Writes a backup to the cache and hands it to another app. With [targetPackage] (Google Drive or
+     * OneDrive) it goes straight to that app's upload screen — no file picker involved.
+     */
+    private fun shareBackup(targetPackage: String?) {
         work("Preparing backup…") {
             val dir = File(cacheDir, "share").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
             val f = File(dir, BackupManager.suggestedFileName())
-            f.outputStream().use { BackupManager.writeBackup(this, it) }
+            f.outputStream().use { BackupManager.writeBackup(this, it, AutoBackup.includePdfs(this)) }
             val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = BackupManager.MIME
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, f.name)
+                putExtra(Intent.EXTRA_TITLE, f.name)
+                clipData = android.content.ClipData.newRawUri(f.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             withContext(Dispatchers.Main) {
-                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                    type = BackupManager.MIME
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, f.name)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }, "Send backup to…"))
+                if (targetPackage != null) {
+                    try {
+                        startActivity(Intent(send).setPackage(targetPackage))
+                    } catch (e: android.content.ActivityNotFoundException) {
+                        startActivity(Intent.createChooser(send, "Send backup to…"))
+                    }
+                } else startActivity(Intent.createChooser(send, "Send backup to…"))
             }
             null
         }

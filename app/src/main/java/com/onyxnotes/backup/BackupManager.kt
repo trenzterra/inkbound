@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.onyxnotes.data.IdGen
 import com.onyxnotes.data.NotesDatabase
+import com.onyxnotes.export.PdfExporter
 import com.onyxnotes.pdf.PdfStore
 import org.json.JSONObject
 import java.io.File
@@ -26,8 +27,12 @@ import java.util.zip.ZipOutputStream
  */
 object BackupManager {
     const val FORMAT_VERSION = 2
-    const val EXTENSION = "onyxnotes"
-    const val MIME = "application/octet-stream"
+    /** Backups are ordinary ZIP files, so any computer, phone or cloud website can open them. */
+    const val EXTENSION = "onyxnotes.zip"
+    const val MIME = "application/zip"
+    /** Every backup file name contains this (older backups end in just ".onyxnotes"). */
+    const val MARKER = ".onyxnotes"
+    private const val PDF_DIR = "PDFs/"
     private const val DB_ENTRY = "onyxnotes.db"
     private const val DOC_DIR = "documents/"
     private const val MANIFEST_ENTRY = "manifest.json"
@@ -37,8 +42,12 @@ object BackupManager {
         return "$prefix-$ts.$EXTENSION"
     }
 
-    /** Writes a full backup to [out]. Safe to call while the app is in use. */
-    fun writeBackup(context: Context, out: OutputStream) {
+    /**
+     * Writes a full backup to [out]. Safe to call while the app is in use. With [includePdfs],
+     * every notebook is also stored as a readable PDF (folder `PDFs/`, mirroring the library), so
+     * the notes can be read anywhere even without OnyxNotes.
+     */
+    fun writeBackup(context: Context, out: OutputStream, includePdfs: Boolean = false) {
         val snapshot = snapshotDatabase(context)
         try {
             val (nb, pg, st) = NotesDatabase.get(context).totals()
@@ -66,6 +75,24 @@ object BackupManager {
                     docs.put(JSONObject().put("uuid", uuid).put("title", title).put("bytes", f.length()).put("sha256", sha))
                 }
                 manifest.put("documents", docs)
+                if (includePdfs) {
+                    val problems = ArrayList<String>()
+                    val n = PdfExporter.writeTreeInto(context, zip, PDF_DIR, onError = { nb, e ->
+                        if (e is OutOfMemoryError) System.gc()
+                        problems += "“${nb.title}”: ${e.message ?: e.javaClass.simpleName}"
+                    })
+                    manifest.put("pdfs", n)
+                    if (problems.isNotEmpty()) {
+                        manifest.put("pdfProblems", org.json.JSONArray(problems))
+                        zip.putNextEntry(ZipEntry("${PDF_DIR}_could-not-export.txt"))
+                        zip.write(("These notebooks couldn't be saved as PDF in this backup (their notes are still in the backup):\n" +
+                            problems.joinToString("\n")).toByteArray())
+                        zip.closeEntry()
+                    }
+                }
+                zip.putNextEntry(ZipEntry("README.txt"))
+                zip.write(readme(includePdfs).toByteArray())
+                zip.closeEntry()
                 // Written last so it can list the PDFs' fingerprints (entry order doesn't matter).
                 zip.putNextEntry(ZipEntry(MANIFEST_ENTRY))
                 zip.write(manifest.toString(2).toByteArray())
@@ -74,6 +101,15 @@ object BackupManager {
         } finally {
             snapshot.delete()
         }
+    }
+
+    private fun readme(pdfs: Boolean) = buildString {
+        append("OnyxNotes backup\n================\n\n")
+        if (pdfs) append("PDFs/          Every notebook as a PDF you can open anywhere (sub-notebooks in folders).\n")
+        append("onyxnotes.db   All notebooks, pages and pen strokes (a standard SQLite database).\n")
+        append("documents/     The original files of imported PDFs.\n")
+        append("manifest.json  What's inside, with fingerprints used to check the backup.\n\n")
+        append("To restore: OnyxNotes → Backup & export → Restore from backup file.\n")
     }
 
     /** (uuid, title) of every imported PDF in a backup database; empty for backups made before PDF import. */

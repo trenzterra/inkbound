@@ -43,6 +43,10 @@ object AutoBackup {
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun isEnabled(c: Context) = prefs(c).getBoolean(KEY_ENABLED, true)
+
+    /** Also store every notebook as a readable PDF inside each backup (on by default, for safety). */
+    fun includePdfs(c: Context) = prefs(c).getBoolean("include_pdfs", true)
+    fun setIncludePdfs(c: Context, on: Boolean) = prefs(c).edit().putBoolean("include_pdfs", on).remove(KEY_LAST_DATA_STAMP).apply()
     fun intervalHours(c: Context) = prefs(c).getInt(KEY_INTERVAL_H, 24)
     fun cloudUri(c: Context): Uri? = prefs(c).getString(KEY_CLOUD_URI, null)?.let(Uri::parse)
     fun cloudName(c: Context): String? = prefs(c).getString(KEY_CLOUD_NAME, null)
@@ -122,8 +126,8 @@ object AutoBackup {
             // 1) Local rotating copy (always works, even offline).
             val dir = localBackupDir(c)
             val local = File(dir, BackupManager.suggestedFileName())
-            local.outputStream().use { BackupManager.writeBackup(c, it) }
-            dir.listFiles { f -> f.name.endsWith(".${BackupManager.EXTENSION}") }
+            local.outputStream().use { BackupManager.writeBackup(c, it, includePdfs(c)) }
+            dir.listFiles { f -> f.name.contains(BackupManager.MARKER) }
                 ?.sortedByDescending { it.lastModified() }
                 ?.drop(LOCAL_KEEP)
                 ?.forEach { it.delete() }

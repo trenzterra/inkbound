@@ -59,14 +59,23 @@
                 android:textSize="17sp" />
 
             <TextView android:id="@+id/interval" style="@style/ActionButton" />
-            <TextView android:id="@+id/chooseCloud" style="@style/ActionButton" android:text="Choose cloud backup file (OneDrive / Google Drive)…" />
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/includePdfs"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
+                android:text="Also save every notebook as PDF inside each backup (readable without OnyxNotes; larger backups)"
+                android:textSize="16sp" />
+
+            <TextView android:id="@+id/chooseCloud" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Choose cloud backup file (OneDrive / Google Drive)…" />
+            <TextView android:id="@+id/cloudHelp" style="@style/ActionButton" android:text="Don't see Google Drive or OneDrive? Check this device…" />
             <TextView android:id="@+id/stopCloud" style="@style/ActionButton" android:text="Stop backing up to the cloud" />
             <TextView android:id="@+id/backupNow" style="@style/ActionButton" android:text="Back up now" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Each backup is saved on the device (the last 10 are kept) and, if you chose a cloud file, copied over it. In the file picker, open the ☰ menu and pick OneDrive or Google Drive — they appear there when their apps are installed and signed in. A backup also runs a couple of minutes after you close a notebook."
+                android:text="Each backup is saved on the device (the last 10 are kept) and, if you chose a cloud file, copied over it. In the file picker, tap ☰ (top left) and pick Google Drive or OneDrive — they appear there when their apps are installed and signed in. A backup also runs a couple of minutes after you close a notebook."
                 android:textColor="@color/muted"
                 android:textSize="14sp" />
 
@@ -74,16 +83,18 @@
             <TextView android:id="@+id/exportPdfZip" style="@style/ActionButton" android:text="Export all notebooks as PDFs (one ZIP file)…" />
             <TextView android:id="@+id/exportPdfFolder" style="@style/ActionButton" android:text="Export all notebooks as PDFs into a folder…" />
 
-            <TextView style="@style/SectionHeader" android:text="Full backup (.onyxnotes)" />
+            <TextView style="@style/SectionHeader" android:text="Full backup (.onyxnotes.zip)" />
             <TextView android:id="@+id/backupToFile" style="@style/ActionButton" android:text="Save backup file…" />
-            <TextView android:id="@+id/shareBackup" style="@style/ActionButton" android:text="Send backup to an app (OneDrive, Drive, email)…" />
+            <TextView android:id="@+id/uploadDrive" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Upload backup to Google Drive…" />
+            <TextView android:id="@+id/uploadOneDrive" style="@style/ActionButton" android:drawableStart="@drawable/ic_cloud" android:text="Upload backup to OneDrive…" />
+            <TextView android:id="@+id/shareBackup" style="@style/ActionButton" android:text="Send backup to another app (email, …)…" />
             <TextView android:id="@+id/restore" style="@style/ActionButton" android:text="Restore from backup file…" />
             <TextView android:id="@+id/checkBackup" style="@style/ActionButton" android:text="Check a backup file (without restoring)…" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="A .onyxnotes file is a ZIP holding a standard SQLite database with every notebook, page and stroke (full pen data, not just images). Restoring adds missing notebooks and keeps the newer copy of any notebook that exists in both places. Imported PDFs are stored inside with a fingerprint; a backup is usually smaller than its PDFs because the ZIP compresses the parts of them that weren't already compressed. Use Check to confirm a backup is complete without restoring it."
+                android:text="A backup (.onyxnotes.zip) is an ordinary ZIP file holding readable PDFs of every notebook (if switched on above) plus a standard SQLite database with every notebook, page and stroke (full pen data, not just images). Restoring adds missing notebooks and keeps the newer copy of any notebook that exists in both places. Imported PDFs are stored inside with a fingerprint; a backup is usually smaller than its PDFs because the ZIP compresses the parts of them that weren't already compressed. Use Check to confirm a backup is complete without restoring it."
                 android:textColor="@color/muted"
                 android:textSize="14sp" />
         </LinearLayout>

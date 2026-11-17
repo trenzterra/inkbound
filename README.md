@@ -25,8 +25,9 @@ export, and automatic backup to OneDrive or Google Drive.
 | **Page shape** | New pages are the exact shape of the writing area, so there are no side margins. Imported PDF pages take the PDF's shape. ⋮ → *Fit pages to screen* reshapes an existing notebook's handwritten pages (never cutting off writing). |
 | **Never lose a stroke** | Each stroke is saved to the database as soon as the pen lifts. |
 | **PDF export** | Compact, fully vector PDFs. **Imported PDFs you wrote on** are exported by keeping the original file byte for byte and appending only your handwriting (a standard PDF "incremental update"), so a 55 MB, 1,500-page book exports in seconds at about its original size. Its text, links, bookmarks and forms stay exactly as they were, and pages are never re-processed, so damaged pages can't break the export. Inserted handwritten pages and deleted pages are reflected. Other notebooks (handwriting only, or mixing several PDFs) are written page by page through temporary files, with imported pages copied in as real text and damaged pages falling back to a picture. A notebook exports as one PDF including its sub-notebooks. "Export all" (as a ZIP or into a folder) mirrors the tree. |
-| **Native backup** | `.onyxnotes` file: a ZIP holding a standard SQLite database with every stroke (full pen data, not images), plus the original files of imported PDFs. It can be restored, and merges safely into an existing library. Each PDF is stored with a SHA-256 fingerprint: **Check a backup file** confirms a backup is complete and intact without restoring it, every backup saved to a file is read back and checked automatically, and a restore never installs a PDF that doesn't match. Backups are often smaller than their PDFs because the ZIP compresses whatever the PDFs left uncompressed. |
-| **Cloud backup** | Automatic backup (every 6h to weekly) to a file in OneDrive or Google Drive, plus 10 rotating local copies. Also "Send backup to…" through the share sheet. |
+| **Native backup** | `.onyxnotes.zip` file (an ordinary ZIP any computer, phone or the Drive/OneDrive website can open): readable **PDFs of every notebook** in folders mirroring your library (on by default, can be switched off for smaller backups), plus a standard SQLite database with every stroke (full pen data, not images), plus the original files of imported PDFs. It can be restored, and merges safely into an existing library. Each PDF is stored with a SHA-256 fingerprint: **Check a backup file** confirms a backup is complete and intact without restoring it, every backup saved to a file is read back and checked automatically, and a restore never installs a PDF that doesn't match. Backups are often smaller than their PDFs because the ZIP compresses whatever the PDFs left uncompressed. |
+| **Cloud backup** | Upload straight to Google Drive or OneDrive with one button (no file picker involved), or choose a cloud file for automatic backups. File pickers always open Android's standard picker when the device has it (some e-readers substitute one that only shows local storage); **Check this device** explains exactly what's missing if Drive or OneDrive don't appear. |
+| **Cloud backup (automatic)** | Automatic backup (every 6h to weekly) to a file in OneDrive or Google Drive, plus 10 rotating local copies. Also "Send backup to…" through the share sheet. |
 
 ## Install on the Air 4C
 
@@ -45,8 +46,10 @@ export, and automatic backup to OneDrive or Google Drive.
 1. Install **OneDrive** and/or **Google Drive** from the Play Store and sign in. (On Boox, enable
    Google Play under *Settings → Apps → Enable Google Play* if you haven't already.)
 2. In OnyxNotes: **Backup & export → Choose cloud backup file (OneDrive / Google Drive)…**
-3. In the system file picker, open the ☰ menu, pick **OneDrive** or **Drive**, choose a folder and
-   save. OnyxNotes remembers the file and overwrites it on every automatic backup. The cloud app
+3. In the system file picker, tap ☰ (top left), pick **OneDrive** or **Drive**, choose a folder and
+   save. If they don't appear, tap **Don't see Google Drive or OneDrive? Check this device…** — it
+   tells you what's missing. **Upload backup to Google Drive / OneDrive** always works when the apps
+   are installed, because it hands the backup straight to the app. OnyxNotes remembers the file and overwrites it on every automatic backup. The cloud app
    keeps the version history.
 
 No passwords or API keys are stored in OnyxNotes. Access goes through Android's storage framework.

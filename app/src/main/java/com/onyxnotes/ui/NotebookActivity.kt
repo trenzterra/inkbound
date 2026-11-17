@@ -13,7 +13,6 @@ import android.view.View
 import android.widget.GridLayout
 import android.widget.PopupMenu
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -86,7 +85,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         )
     }
 
-    private val exportPdf = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+    private val exportPdf = registerForActivityResult(Pickers.CreateDocument("application/pdf")) { uri ->
         uri ?: return@registerForActivityResult
         b.canvas.setInputPaused(true)
         NotebookActions.exportWithProgress(this, notebook, uri) { b.canvas.setInputPaused(false) }

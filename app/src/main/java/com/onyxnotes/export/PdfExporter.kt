@@ -129,18 +129,42 @@ object PdfExporter {
         out: OutputStream,
         writeOne: (Notebook, OutputStream) -> Unit = { nb, o -> writeNotebook(context, nb, o, includeSubNotebooks = false) },
     ) {
+        ZipOutputStream(out).use { zip -> writeTreeInto(context, zip, "", writeOne, onError = { _, e -> throw e }) }
+    }
+
+    /**
+     * Writes every notebook as a PDF into [zip] under [prefix], mirroring the tree. If one notebook
+     * fails, [onError] decides: rethrow, or note it and carry on with the rest. Returns the count written.
+     */
+    fun writeTreeInto(
+        context: Context,
+        zip: ZipOutputStream,
+        prefix: String,
+        writeOne: (Notebook, OutputStream) -> Unit = { nb, o -> writeNotebook(context, nb, o, includeSubNotebooks = false) },
+        onError: (Notebook, Throwable) -> Unit,
+    ): Int {
         val db = NotesDatabase.get(context)
         val used = HashSet<String>()
-        ZipOutputStream(out).use { zip ->
-            fun walk(nb: Notebook, dir: String) {
-                val base = uniqueName(dir, safeName(nb.title), used)
-                zip.putNextEntry(ZipEntry("$dir$base.pdf"))
-                writeOne(nb, NonClosing(zip))
+        var count = 0
+        fun walk(nb: Notebook, dir: String) {
+            val base = uniqueName(dir, safeName(nb.title), used)
+            // Build each PDF in a temporary file first, so a failure never leaves half a PDF in the ZIP.
+            val tmp = java.io.File(context.cacheDir, "tree-${System.nanoTime()}.pdf")
+            try {
+                tmp.outputStream().use { writeOne(nb, it) }
+                zip.putNextEntry(ZipEntry("$prefix$dir$base.pdf"))
+                tmp.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
-                db.listChildren(nb.id).forEach { walk(it, "$dir$base/") }
+                count++
+            } catch (t: Throwable) {
+                onError(nb, t)
+            } finally {
+                tmp.delete()
             }
-            db.listNotebooks().forEach { walk(it, "") }
+            db.listChildren(nb.id).forEach { walk(it, "$dir$base/") }
         }
+        db.listNotebooks().forEach { walk(it, "") }
+        return count
     }
 
     /** Same layout as [writeAllAsZip], written into a folder the user picked. Returns the PDF count. */

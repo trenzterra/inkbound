@@ -7,7 +7,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -37,7 +36,7 @@ class NotebookActions(
 
     private var importParent: Notebook? = null
 
-    private val importPdf = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val importPdf = activity.registerForActivityResult(Pickers.OpenDocument()) { uri ->
         uri ?: return@registerForActivityResult
         val parent = importParent
         val dialog = AlertDialog.Builder(activity).setMessage("Importing PDF…").setCancelable(false).show()
@@ -72,7 +71,7 @@ class NotebookActions(
         importPdf.launch(arrayOf("application/pdf"))
     }
 
-    private val exportPdf = activity.registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+    private val exportPdf = activity.registerForActivityResult(Pickers.CreateDocument("application/pdf")) { uri ->
         val nb = pendingExport ?: return@registerForActivityResult
         uri ?: return@registerForActivityResult
         exportWithProgress(activity, nb, uri) { onChanged() }
