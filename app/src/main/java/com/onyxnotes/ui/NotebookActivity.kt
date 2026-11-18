@@ -270,6 +270,11 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.selectTool.setOnClickListener { selecting = !selecting; eraser = false; applyPen() }
         b.selDone.setOnClickListener { selecting = false; applyPen() }
         b.selCopy.setOnClickListener { copySelection() }
+        b.selHear.setOnClickListener {
+            val sel = b.canvas.selectedStrokes.toList()
+            selecting = false; applyPen()
+            playAudioFor(sel)
+        }
         b.selCut.setOnClickListener { copySelection(); deleteSelection() }
         b.selDelete.setOnClickListener { deleteSelection() }
         b.selPaste.setOnClickListener { paste() }
@@ -585,6 +590,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             else -> "$n strokes selected"
         }
         for (v in listOf(b.selCopy, b.selCut, b.selDelete, b.selDuplicate, b.selColour)) v.isEnabled = n > 0
+        b.selHear.visibility = if (n > 0 && hasAudio(b.canvas.selectedStrokes)) View.VISIBLE else View.GONE
         b.selPaste.isEnabled = !InkClipboard.isEmpty
     }
 
@@ -1115,16 +1121,36 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
      * earlier, so you hear the lead-in).
      */
     private fun playAudioForWritingAt(pageX: Float, pageY: Float): Boolean {
-        if (recordings.isEmpty()) return false
-        val stroke = b.canvas.strokeAt(pageX, pageY) ?: return false
+        val linked = recordings.filter { it.linkedToWriting }
+        if (linked.isEmpty()) return false
+        // Fingers are wide and e-ink touch isn't precise: take the nearest writing that has audio,
+        // within about half a centimetre.
+        val stroke = b.canvas.nearestStroke(pageX, pageY, 60f) { s -> linked.any { AudioTimeline.offsetAt(it.segments, s.createdAt) != null } }
+        if (stroke == null) {
+            if (b.canvas.nearestStroke(pageX, pageY, 30f) != null && pdfLinks.isEmpty())
+                toast("This writing wasn't made while recording, so there's no audio for it.")
+            return false
+        }
+        return playAudioFor(listOf(stroke))
+    }
+
+    /** Plays the audio from when the earliest of [strokes] (that has audio) was written. */
+    private fun playAudioFor(strokes: List<Stroke>): Boolean {
         val live = RecordingService.state.value
-        val hit = recordings.lastOrNull { AudioTimeline.offsetAt(it.segments, stroke.createdAt) != null } ?: return false
+        val (stroke, hit) = strokes.sortedBy { it.createdAt }.firstNotNullOfOrNull { s ->
+            recordings.lastOrNull { it.linkedToWriting && AudioTimeline.offsetAt(it.segments, s.createdAt) != null }?.let { s to it }
+        } ?: return false
         if (!hit.finished || hit.uuid == live.uuid) {
             toast("This was written during the recording that's still running. Stop it to play it back.")
             return true
         }
         openPlayer(hit, (AudioTimeline.offsetAt(hit.segments, stroke.createdAt)!! - 2000).coerceAtLeast(0))
         return true
+    }
+
+    /** Whether any of [strokes] was written while a (finished) recording was running. */
+    private fun hasAudio(strokes: Collection<Stroke>) = strokes.any { s ->
+        recordings.any { it.linkedToWriting && it.finished && AudioTimeline.offsetAt(it.segments, s.createdAt) != null }
     }
 
     private var hintShown = false
@@ -1139,7 +1165,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         }
         playerOpen = true
         updateTopRow(); updatePlayerUi()
-        if (!hintShown && rec.linkedToWriting) { hintShown = true; toast("Tip: tap any writing with your finger to hear what was said when you wrote it.") }
+        if (!hintShown && rec.linkedToWriting) { hintShown = true; toast("Tip: tap writing with your finger, or select it with the selection tool and tap Hear, to hear what was said when you wrote it.") }
     }
 
     private fun closePlayer() {

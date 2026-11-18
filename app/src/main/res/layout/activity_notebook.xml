@@ -98,6 +98,7 @@
             android:paddingEnd="6dp">
 
             <TextView android:id="@+id/selDone" style="@style/BarButton" android:drawableStart="@drawable/ic_done" android:text="Done" />
+            <TextView android:id="@+id/selHear" style="@style/BarButton" android:drawableStart="@drawable/ic_play" android:text="Hear" android:visibility="gone" />
             <TextView
                 android:id="@+id/selCount"
                 android:layout_width="wrap_content"

@@ -76,6 +76,28 @@ object Selection {
             false
         }
 
+    /** Distance from (x, y) to the nearest part of [s]'s line. */
+    fun distance(s: Stroke, x: Float, y: Float): Float {
+        val p = s.points
+        if (s.pointCount == 1) return hypot(x - p[0], y - p[1])
+        var best = Float.MAX_VALUE
+        var j = 0
+        while (j + 3 < p.size) { best = minOf(best, distToSegment(x, y, p[j], p[j + 1], p[j + 3], p[j + 4])); j += 3 }
+        return (best - s.width / 2f).coerceAtLeast(0f)
+    }
+
+    /** The stroke nearest to (x, y) among [strokes], if one is within [maxDistance]. */
+    fun nearest(strokes: List<Stroke>, x: Float, y: Float, maxDistance: Float): Stroke? {
+        var best: Stroke? = null; var bestD = maxDistance
+        for (s in strokes) {
+            val b = s.bounds
+            if (x < b.left - bestD || x > b.right + bestD || y < b.top - bestD || y > b.bottom + bestD) continue
+            val d = distance(s, x, y)
+            if (d <= bestD) { best = s; bestD = d }
+        }
+        return best
+    }
+
     private fun distToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
         val dx = bx - ax; val dy = by - ay
         val len2 = dx * dx + dy * dy

@@ -59,6 +59,15 @@ class SelectionAndMoveTest {
         assertEquals(listOf(inArm.id), Selection.lasso(listOf(inNotch, inArm), l).map { it.id })
     }
 
+    @Test fun fingerTapsFindTheNearestStrokeWithinReach() {
+        val a = line(100f, 300f, 100f)
+        val b = line(100f, 300f, 160f)
+        assertEquals(b, Selection.nearest(listOf(a, b), 200f, 140f, 60f)) // 20 from b, 40 from a
+        assertEquals(a, Selection.nearest(listOf(a, b), 200f, 125f, 60f))
+        assertEquals(a, Selection.nearest(listOf(a, b), 350f, 90f, 60f)) // past the end of the line
+        assertEquals(null, Selection.nearest(listOf(a, b), 200f, 400f, 60f))
+    }
+
     @Test fun tapHitsTheTopmostStroke() {
         val under = line(0f, 100f, 50f)
         val over = line(0f, 100f, 52f)

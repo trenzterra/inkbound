@@ -481,11 +481,6 @@ class InkCanvasView @JvmOverloads constructor(
 
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
-        override fun onSingleTapUp(e: MotionEvent): Boolean {
-            val pt = floatArrayOf(e.x, e.y)
-            viewToPage.mapPoints(pt)
-            return listener?.onTap(pt[0], pt[1]) == true
-        }
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             val start = e1 ?: return false
             val dx = e2.x - start.x
@@ -497,6 +492,34 @@ class InkCanvasView @JvmOverloads constructor(
             return false
         }
     })
+
+    // Finger taps are watched here, before anything else sees the touch (the Onyx pen layer can
+    // install its own touch listener), and allow for the jitter of e-ink touch screens.
+    private val tapSlop = 28 * resources.displayMetrics.density
+    private var tapX = 0f
+    private var tapY = 0f
+    private var tapCandidate = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { tapCandidate = true; tapX = event.x; tapY = event.y }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> tapCandidate = false
+                MotionEvent.ACTION_MOVE -> if (hypot(event.x - tapX, event.y - tapY) > tapSlop) tapCandidate = false
+                MotionEvent.ACTION_UP -> if (tapCandidate && event.eventTime - event.downTime < 700) {
+                    tapCandidate = false
+                    val pt = floatArrayOf(tapX, tapY)
+                    viewToPage.mapPoints(pt)
+                    post { listener?.onTap(pt[0], pt[1]) }
+                }
+            }
+        } else tapCandidate = false
+        return super.dispatchTouchEvent(event)
+    }
+
+    /** The stroke nearest to a point (page units), within [maxDistance], among [among] (default: all). */
+    fun nearestStroke(pageX: Float, pageY: Float, maxDistance: Float, among: (Stroke) -> Boolean = { true }): Stroke? =
+        Selection.nearest(strokes.filter(among), pageX, pageY, maxDistance)
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (input?.onTouchEvent(event) == true) return true
