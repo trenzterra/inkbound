@@ -53,6 +53,7 @@
             android:visibility="gone"
             tools:text="● 12:03" />
         <ImageView android:id="@+id/mic" style="@style/IconButton" android:src="@drawable/ic_mic" android:contentDescription="Record audio" />
+        <ImageView android:id="@+id/clips" style="@style/IconButton" android:src="@drawable/ic_audio_list" android:contentDescription="Audio clips" />
         <ImageView android:id="@+id/linkBack" style="@style/IconButton" android:src="@drawable/ic_link_back" android:contentDescription="Back to where the link was" android:visibility="gone" />
         <ImageView android:id="@+id/toc" style="@style/IconButton" android:src="@drawable/ic_toc" android:contentDescription="PDF contents" android:visibility="gone" />
         <ImageView android:id="@+id/undo" style="@style/IconButton" android:src="@drawable/ic_undo" android:contentDescription="Undo" />

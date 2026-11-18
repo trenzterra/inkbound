@@ -78,15 +78,15 @@ object PdfSync {
         val recordings = NotesDatabase.get(c).allRecordings().filter { it.finished && placeOf.containsKey(it.notebookId) }
         val audioTodo = recordings.mapNotNull { r ->
             val dir = placeOf.getValue(r.notebookId)
-            val name = PdfExporter.uniqueName(dir.joinToString("/") + "/", PdfExporter.safeName(r.title), used) + "." + AudioFiles.EXTENSION
+            val name = PdfExporter.uniqueName(dir.joinToString("/") + "/", PdfExporter.safeName(r.title), used) + "." + r.ext
             val e = state["a:" + r.uuid]
             if (e != null && e.path == (dir + name).joinToString("/")) null else Triple(r, dir, name)
         }
         audioTodo.forEachIndexed { i, (r, dir, name) ->
-            val f = AudioFiles.fileFor(c, r.uuid)
+            val f = AudioFiles.fileFor(c, r)
             if (!f.exists()) return@forEachIndexed
             progress("Uploading recordings to ${acc.displayName}… ${i + 1} of ${audioTodo.size}: ${r.title}")
-            val id = acc.uploadFile(f, dir, name, AudioFiles.MIME)
+            val id = acc.uploadFile(f, dir, name, AudioFiles.mimeFor(r.ext))
             val old = state["a:" + r.uuid]
             if (old != null && old.id.isNotEmpty() && old.id != id) runCatching { acc.deleteRemote(old.id) }
             state["a:" + r.uuid] = Entry((dir + name).joinToString("/"), id, r.durationMs)

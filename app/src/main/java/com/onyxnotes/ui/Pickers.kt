@@ -53,6 +53,15 @@ object Pickers {
             preferStandard(context, super.createIntent(context, input))
     }
 
+    /** Save a file whose type is chosen at launch time. Input: (file name, MIME type). */
+    class CreateTypedDocument : androidx.activity.result.contract.ActivityResultContract<Pair<String, String>, Uri?>() {
+        override fun createIntent(context: Context, input: Pair<String, String>): Intent =
+            preferStandard(context, Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(input.second).putExtra(Intent.EXTRA_TITLE, input.first))
+        override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+            if (resultCode == android.app.Activity.RESULT_OK) intent?.data else null
+    }
+
     /**
      * Pick a file to read once (import a PDF, restore a backup). Uses "get content", for which
      * Android's Files picker also lists other apps in its sidebar — file managers, OneDrive,

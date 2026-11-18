@@ -123,6 +123,41 @@ class AudioTest {
         assertEquals(1, db.allRecordings().size)
     }
 
+    @Test fun importedClipsKeepTheirTypeAndAreBackedUpAndRestored() {
+        val nb = db.createNotebook("Music", PageTemplate.BLANK)
+        val src = java.io.File(ctx.cacheDir, "Band practice.mp3").apply { writeBytes(Random(7).nextBytes(30_000)) }
+        val clip = AudioFiles.importFile(ctx, android.net.Uri.fromFile(src), nb, null)
+        assertEquals("Band practice", clip.title)
+        assertEquals("mp3", clip.ext)
+        assertTrue(clip.finished); assertFalse(clip.linkedToWriting)
+        assertTrue(AudioFiles.fileFor(ctx, clip).name.endsWith(".mp3"))
+        assertEquals("audio/mpeg", AudioFiles.mimeFor(clip.ext))
+        // Several clips per notebook: a recorded one and the imported one.
+        fakeRecording(nb, "Lecture")
+        assertEquals(2, db.listRecordings(nb).size)
+
+        val bytes = ByteArrayOutputStream().also { BackupManager.writeBackup(ctx, it) }.toByteArray()
+        val names = ZipInputStream(ByteArrayInputStream(bytes)).use { z -> generateSequence { z.nextEntry?.name }.toList() }
+        assertTrue(names.toString(), "audio/${clip.uuid}.mp3" in names)
+        val check = BackupManager.check(ctx, ByteArrayInputStream(bytes))
+        assertTrue(check.problems.toString(), check.ok)
+        assertEquals(2, check.audio.size)
+
+        db.deleteNotebook(nb); AudioFiles.deleteOrphans(ctx, null)
+        assertFalse(AudioFiles.fileFor(ctx, clip).exists())
+        BackupManager.restore(ctx, ByteArrayInputStream(bytes))
+        val back = db.allRecordings().single { it.uuid == clip.uuid }
+        assertEquals("mp3", back.ext)
+        assertArrayEquals(src.readBytes(), AudioFiles.fileFor(ctx, back).readBytes())
+    }
+
+    @Test fun nonAudioFilesAreRefused() {
+        val nb = db.createNotebook("N", PageTemplate.BLANK)
+        val src = java.io.File(ctx.cacheDir, "notes.txt").apply { writeText("hello") }
+        assertTrue(runCatching { AudioFiles.importFile(ctx, android.net.Uri.fromFile(src), nb, null) }.isFailure)
+        assertTrue(db.listRecordings(nb).isEmpty())
+    }
+
     @Test fun damagedAudioIsDetectedAndNotRestored() {
         val nb = db.createNotebook("N", PageTemplate.LINED)
         fakeRecording(nb)

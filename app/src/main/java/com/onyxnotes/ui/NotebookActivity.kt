@@ -105,6 +105,46 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         )
     }
 
+    private val importClip = registerForActivityResult(Pickers.GetFile()) { uri ->
+        uri ?: return@registerForActivityResult
+        val pageUuid = pages.getOrNull(pageIndex)?.uuid
+        lifecycleScope.launch {
+            val r = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    DbWriter.read { AudioFiles.importFile(this@NotebookActivity, uri, notebook.id, pageUuid) }
+                }
+            }
+            r.onSuccess { toast("Added clip “${it.title}” (${RecordingService.formatTime(it.durationMs)})"); refreshRecordings(); AutoBackup.backupSoon(this@NotebookActivity); clipsDialog() }
+             .onFailure { toast("Couldn't add that file: ${it.message}") }
+        }
+    }
+    private var clipToSave: Recording? = null
+    private val saveClip = registerForActivityResult(Pickers.CreateTypedDocument()) { uri ->
+        val r = clipToSave ?: return@registerForActivityResult
+        uri ?: return@registerForActivityResult
+        lifecycleScope.launch {
+            val res = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri, "wt")!!.use { o -> AudioFiles.fileFor(this@NotebookActivity, r).inputStream().use { it.copyTo(o) } }
+                }
+            }
+            toast(if (res.isSuccess) "Saved “${r.title}”" else "Couldn't save: ${res.exceptionOrNull()?.message}")
+        }
+    }
+    private val saveAllClips = registerForActivityResult(Pickers.OpenDocumentTree()) { tree ->
+        tree ?: return@registerForActivityResult
+        lifecycleScope.launch {
+            val res = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val clips = DbWriter.read { db.listRecordings(notebook.id) }.filter { it.finished }
+                    AudioFiles.saveAll(this@NotebookActivity, clips, tree, notebook.title)
+                }
+            }
+            res.onSuccess { (n, where) -> toast("Saved $n clip${if (n == 1) "" else "s"} to $where") }
+               .onFailure { toast("Couldn't save the clips: ${it.message}") }
+        }
+    }
+
     private val exportPdf = registerForActivityResult(Pickers.CreateDocument("application/pdf")) { uri ->
         uri ?: return@registerForActivityResult
         b.canvas.setInputPaused(true)
@@ -172,12 +212,13 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private fun wireToolbar() {
         b.back.setOnClickListener { finish() }
         b.mic.setOnClickListener { micClicked(it) }
+        b.clips.setOnClickListener { clipsDialog() }
         b.recLabel.setOnClickListener { recordingMenu(it) }
         b.playerClose.setOnClickListener { closePlayer() }
         b.playerPlay.setOnClickListener { player.toggle(); updatePlayerUi() }
         b.playerBack.setOnClickListener { player.skip(-15_000); updatePlayerUi() }
         b.playerFwd.setOnClickListener { player.skip(15_000); updatePlayerUi() }
-        b.playerList.setOnClickListener { recordingsDialog() }
+        b.playerList.setOnClickListener { clipsDialog() }
         b.playerSeek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, fromUser: Boolean) {
                 if (fromUser) b.playerTime.text = "${RecordingService.formatTime(p * 1000L)} / ${RecordingService.formatTime(player.durationMs)}"
@@ -958,7 +999,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             menu.add(0, 10, 0, "Go to page…")
             menu.add(0, 11, 0, "Toolbar position (top / side)…")
             menu.add(0, 12, 0, "Fit pages to screen")
-            menu.add(0, 13, 0, "Audio recordings…")
+            menu.add(0, 13, 0, "Audio clips…")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> addPage(pageIndex)
@@ -973,7 +1014,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     10 -> pagePicker()
                     11 -> toolbarDialog()
                     12 -> fitPagesToScreen()
-                    13 -> recordingsDialog()
+                    13 -> clipsDialog()
                 }
                 true
             }
@@ -1065,8 +1106,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private var hintShown = false
 
     private fun openPlayer(rec: Recording, fromMs: Long) {
-        val file = AudioFiles.fileFor(this, rec.uuid)
-        if (!file.exists()) { toast("The audio file for this recording is missing"); return }
+        val file = AudioFiles.fileFor(this, rec)
+        if (!file.exists()) { toast("The audio file for this clip is missing"); return }
         try {
             player.play(rec, file, fromMs) { runOnUiThread { updatePlayerUi() } }
         } catch (t: Throwable) {
@@ -1074,7 +1115,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         }
         playerOpen = true
         updateTopRow(); updatePlayerUi()
-        if (!hintShown) { hintShown = true; toast("Tip: tap any writing with your finger to hear what was said when you wrote it.") }
+        if (!hintShown && rec.linkedToWriting) { hintShown = true; toast("Tip: tap any writing with your finger to hear what was said when you wrote it.") }
     }
 
     private fun closePlayer() {
@@ -1095,25 +1136,68 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.playerPlay.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
     }
 
-    /** This notebook's recordings: play, go to its page, rename, share, delete. */
-    private fun recordingsDialog() {
+    private var clipsShown: AlertDialog? = null
+
+    /**
+     * This notebook's audio clips: record a new one, import an audio file, save them all to a
+     * folder, and play any clip (▶) or open its actions (⋮: go to page, rename, save, share, delete).
+     */
+    private fun clipsDialog() {
         lifecycleScope.launch {
             recordings = DbWriter.read { db.listRecordings(notebook.id) }
-            if (recordings.isEmpty()) {
-                show(AlertDialog.Builder(this@NotebookActivity).setTitle("Recordings")
-                    .setMessage("No recordings in this notebook yet. Tap the microphone at the top to record; anything you write meanwhile is linked to the audio.")
-                    .setPositiveButton("OK", null).create())
-                return@launch
-            }
+            clipsShown?.dismiss()
             val fmt = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
-            val labels = recordings.map { r ->
+            val live = RecordingService.state.value
+            val list = android.widget.LinearLayout(this@NotebookActivity).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(4)) }
+            lateinit var dlg: AlertDialog
+            fun action(label: String, icon: Int, run: () -> Unit) {
+                list.addView(android.widget.TextView(this@NotebookActivity).apply {
+                    text = label; textSize = 17f; setTextColor(android.graphics.Color.BLACK)
+                    setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0); compoundDrawablePadding = dp(14)
+                    setPadding(dp(12), dp(12), dp(12), dp(12)); minHeight = dp(52); gravity = android.view.Gravity.CENTER_VERTICAL
+                    setOnClickListener { dlg.dismiss(); run() }
+                })
+            }
+            if (live.active && live.notebookId == notebook.id) action(if (live.paused) "Recording paused — resume or stop…" else "Recording… pause or stop", R.drawable.ic_stop) { recordingMenu(b.mic) }
+            else if (!live.active) action("Record a new clip", R.drawable.ic_mic) { micClicked(b.mic) }
+            action("Add an audio file (MP3, M4A, WAV…)", R.drawable.ic_import) { importClip.launch("audio/*") }
+            if (recordings.any { it.finished }) action("Save all clips to a folder…", R.drawable.ic_forward) { saveAllClips.launch(null) }
+            list.addView(View(this@NotebookActivity).apply { setBackgroundColor(0xFF999999.toInt()); layoutParams = android.widget.LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(0, dp(6), 0, dp(6)) } })
+            if (recordings.isEmpty()) list.addView(android.widget.TextView(this@NotebookActivity).apply {
+                text = "No clips yet. Record one (anything you write meanwhile is linked to it) or add an audio file."
+                textSize = 15f; setPadding(dp(12), dp(8), dp(12), dp(12))
+            })
+            for (r in recordings) {
                 val page = pages.indexOfFirst { it.uuid == r.pageUuid }.takeIf { it >= 0 }?.let { " · page ${it + 1}" } ?: ""
                 val state = if (r.finished) RecordingService.formatTime(r.durationMs) else "recording…"
-                "${r.title}\n${fmt.format(java.util.Date(r.startedAt))} · $state$page"
-            }.toTypedArray()
-            show(AlertDialog.Builder(this@NotebookActivity).setTitle("Recordings")
-                .setItems(labels) { _, w -> recordingActions(recordings[w]) }
-                .setNegativeButton("Close", null).create())
+                val kind = if (r.linkedToWriting || !r.finished) "" else " · ${r.ext.uppercase()} file"
+                val row = android.widget.LinearLayout(this@NotebookActivity).apply { gravity = android.view.Gravity.CENTER_VERTICAL; minimumHeight = dp(60) }
+                val playing = player.recording?.uuid == r.uuid && player.isPlaying
+                row.addView(android.widget.ImageView(this@NotebookActivity).apply {
+                    setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+                    setPadding(dp(12), dp(12), dp(12), dp(12)); isEnabled = r.finished; alpha = if (r.finished) 1f else 0.3f
+                    contentDescription = "Play ${r.title}"
+                    setOnClickListener {
+                        if (player.recording?.uuid == r.uuid && playerOpen) { player.toggle(); updatePlayerUi() } else openPlayer(r, 0)
+                        dlg.dismiss()
+                    }
+                }, android.widget.LinearLayout.LayoutParams(dp(52), dp(52)))
+                row.addView(android.widget.TextView(this@NotebookActivity).apply {
+                    text = "${r.title}\n${fmt.format(java.util.Date(r.startedAt))} · $state$kind$page"
+                    textSize = 15f; setTextColor(android.graphics.Color.BLACK); setPadding(dp(8), dp(6), dp(8), dp(6))
+                    setOnClickListener { dlg.dismiss(); if (r.finished) openPlayer(r, 0) else recordingActions(r) }
+                }, android.widget.LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(android.widget.ImageView(this@NotebookActivity).apply {
+                    setImageResource(R.drawable.ic_more); setPadding(dp(12), dp(12), dp(12), dp(12)); contentDescription = "More for ${r.title}"
+                    setOnClickListener { dlg.dismiss(); recordingActions(r) }
+                }, android.widget.LinearLayout.LayoutParams(dp(52), dp(52)))
+                list.addView(row)
+            }
+            dlg = AlertDialog.Builder(this@NotebookActivity).setTitle("Audio clips")
+                .setView(android.widget.ScrollView(this@NotebookActivity).apply { addView(list) })
+                .setNegativeButton("Close", null).create()
+            clipsShown = dlg
+            show(dlg)
         }
     }
 
@@ -1123,7 +1207,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             if (r.finished) add("Play" to { openPlayer(r, 0) })
             if (page >= 0) add("Go to page ${page + 1}" to { goTo(page) })
             add("Rename…" to { renameRecording(r) })
-            if (r.finished) add("Share audio file…" to { shareRecording(r) })
+            if (r.finished) add("Save to…" to { clipToSave = r; saveClip.launch("${PdfExporter.safeName(r.title)}.${r.ext}" to AudioFiles.mimeFor(r.ext)) })
+            if (r.finished) add("Share…" to { shareRecording(r) })
             add("Delete…" to { deleteRecording(r) })
         }
         show(AlertDialog.Builder(this).setTitle(r.title)
@@ -1133,7 +1218,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun renameRecording(r: Recording) {
         val input = android.widget.EditText(this).apply { setText(r.title); selectAll(); setPadding(dp(20), dp(12), dp(20), dp(12)) }
-        show(AlertDialog.Builder(this).setTitle("Rename recording").setView(input)
+        show(AlertDialog.Builder(this).setTitle("Rename clip").setView(input)
             .setPositiveButton("Save") { _, _ ->
                 val t = input.text.toString().trim().ifEmpty { r.title }
                 lifecycleScope.launch { DbWriter.read { db.renameRecording(r.id, t) }; refreshRecordings() }
@@ -1141,22 +1226,22 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     private fun shareRecording(r: Recording) {
-        val file = AudioFiles.fileFor(this, r.uuid)
+        val file = AudioFiles.fileFor(this, r)
         if (!file.exists()) { toast("The audio file is missing"); return }
         val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-            type = AudioFiles.MIME
+            type = AudioFiles.mimeFor(r.ext)
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TITLE, "${PdfExporter.safeName(r.title)}.aac")
+            putExtra(Intent.EXTRA_TITLE, "${PdfExporter.safeName(r.title)}.${r.ext}")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }, "Share recording"))
+        }, "Share clip"))
     }
 
     private fun deleteRecording(r: Recording) {
-        confirm("Delete “${r.title}”?", "The audio is removed. Your writing stays.") {
+        confirm("Delete “${r.title}”?", "The audio is removed from this notebook (copies in older backups stay). Your writing stays.") {
             if (player.recording?.uuid == r.uuid) closePlayer()
             lifecycleScope.launch {
-                DbWriter.read { db.deleteRecording(r.id); AudioFiles.fileFor(this@NotebookActivity, r.uuid).delete() }
+                DbWriter.read { db.deleteRecording(r.id); AudioFiles.fileFor(this@NotebookActivity, r).delete() }
                 refreshRecordings()
             }
         }

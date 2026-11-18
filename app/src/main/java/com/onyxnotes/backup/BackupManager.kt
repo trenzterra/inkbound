@@ -79,13 +79,13 @@ object BackupManager {
                 manifest.put("documents", docs)
                 // Audio recordings, fingerprinted the same way.
                 val audio = org.json.JSONArray()
-                for ((uuid, title) in recordingList(snapshot)) {
-                    val f = AudioFiles.fileFor(context, uuid)
+                for ((uuid, title, ext) in recordingList(snapshot)) {
+                    val f = AudioFiles.fileFor(context, uuid, ext)
                     if (!f.exists()) continue
-                    zip.putNextEntry(ZipEntry("$AUDIO_DIR$uuid.${AudioFiles.EXTENSION}"))
+                    zip.putNextEntry(ZipEntry("$AUDIO_DIR$uuid.$ext"))
                     val sha = f.inputStream().use { copyWithSha256(it, zip) }
                     zip.closeEntry()
-                    audio.put(JSONObject().put("uuid", uuid).put("title", title).put("bytes", f.length()).put("sha256", sha))
+                    audio.put(JSONObject().put("uuid", uuid).put("title", title).put("ext", ext).put("bytes", f.length()).put("sha256", sha))
                 }
                 manifest.put("audio", audio)
                 if (includePdfs) {
@@ -133,11 +133,13 @@ object BackupManager {
             else db.rawQuery("SELECT uuid, title FROM documents", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
         }
 
-    /** (uuid, title) of every audio recording in a backup database; empty for older backups. */
-    private fun recordingList(dbFile: File): List<Pair<String, String>> =
+    /** (uuid, title, file type) of every audio clip in a backup database; empty for older backups. */
+    private fun recordingList(dbFile: File): List<Triple<String, String, String>> =
         SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            if ("uuid" !in columns(db, "recordings")) emptyList()
-            else db.rawQuery("SELECT uuid, title FROM recordings", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+            val cols = columns(db, "recordings")
+            if ("uuid" !in cols) emptyList()
+            else db.rawQuery("SELECT uuid, title, " + (if ("ext" in cols) "ext" else "'aac'") + " FROM recordings", null)
+                .use { c -> buildList { while (c.moveToNext()) add(Triple(c.getString(0), c.getString(1), c.getString(2))) } }
         }
 
     /** Copies [input] to [out] and returns the SHA-256 of the bytes copied (hex). */
@@ -254,7 +256,7 @@ object BackupManager {
             val recordedAudio = HashMap<String, JSONObject>()
             manifest?.optJSONArray("audio")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { recordedAudio[it.getString("uuid")] = it } }
             val audio = ArrayList<Triple<String, Long, Boolean>>()
-            for ((uuid, title) in runCatching { recordingList(dbFile) }.getOrDefault(emptyList())) {
+            for ((uuid, title, _) in runCatching { recordingList(dbFile) }.getOrDefault(emptyList())) {
                 val got = foundAudio[uuid]
                 val rec = recordedAudio[uuid]
                 when {
@@ -528,7 +530,9 @@ object BackupManager {
     /** Adds the backup's recordings that aren't on this device, attached to the restored notebooks. */
     private fun mergeRecordings(context: Context, backup: SQLiteDatabase, db: SQLiteDatabase, files: File, localIdFor: Map<Long, Long>) {
         if ("uuid" !in columns(backup, "recordings")) return // backup made before recordings existed
-        backup.rawQuery("SELECT uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished FROM recordings", null).use { c ->
+        val hasExt = "ext" in columns(backup, "recordings")
+        backup.rawQuery("SELECT uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished, " +
+            (if (hasExt) "ext" else "'aac'") + " FROM recordings", null).use { c ->
             while (c.moveToNext()) {
                 val uuid = c.getString(0)
                 val exists = db.rawQuery("SELECT 1 FROM recordings WHERE uuid=?", arrayOf(uuid)).use { it.moveToFirst() }
@@ -538,10 +542,10 @@ object BackupManager {
                     put("uuid", uuid); put("notebook_id", notebook)
                     if (c.isNull(2)) putNull("page_uuid") else put("page_uuid", c.getString(2))
                     put("title", c.getString(3)); put("started_at", c.getLong(4)); put("duration_ms", c.getLong(5))
-                    put("segments", c.getString(6)); put("finished", c.getInt(7))
+                    put("segments", c.getString(6)); put("finished", c.getInt(7)); put("ext", c.getString(8))
                 })
-                val src = File(files, "$uuid.${AudioFiles.EXTENSION}")
-                if (src.exists()) src.copyTo(AudioFiles.fileFor(context, uuid), overwrite = true)
+                val src = File(files, "$uuid.${c.getString(8)}")
+                if (src.exists()) src.copyTo(AudioFiles.fileFor(context, uuid, c.getString(8)), overwrite = true)
             }
         }
     }

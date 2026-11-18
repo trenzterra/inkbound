@@ -18,7 +18,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 6
+        const val DB_VERSION = 7
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
@@ -111,7 +111,8 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 started_at INTEGER NOT NULL,
                 duration_ms INTEGER NOT NULL DEFAULT 0,
                 segments TEXT NOT NULL DEFAULT '[]',
-                finished INTEGER NOT NULL DEFAULT 0)""",
+                finished INTEGER NOT NULL DEFAULT 0,
+                ext TEXT NOT NULL DEFAULT 'aac')""",
             "CREATE INDEX idx_recordings_notebook ON recordings(notebook_id, started_at)",
         )
 
@@ -156,8 +157,11 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             db.execSQL("ALTER TABLE pages ADD COLUMN bg_shade INTEGER NOT NULL DEFAULT 184")
         }
         if (oldVersion < 6) {
-            // v6: audio recordings.
+            // v6: audio recordings (created with today's columns).
             RECORDING_SCHEMA.forEach(db::execSQL)
+        } else if (oldVersion < 7) {
+            // v7: clips can be imported audio files of other types.
+            db.execSQL("ALTER TABLE recordings ADD COLUMN ext TEXT NOT NULL DEFAULT 'aac'")
         }
     }
 
@@ -342,7 +346,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     // ---------------------------------------------------------------- audio recordings
 
-    private val recordingSelect = "SELECT id, uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished FROM recordings"
+    private val recordingSelect = "SELECT id, uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished, ext FROM recordings"
 
     private fun readRecordings(where: String, args: Array<String>?): List<com.onyxnotes.audio.Recording> =
         readableDatabase.rawQuery("$recordingSelect WHERE $where ORDER BY started_at", args).use { c ->
@@ -350,14 +354,15 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 while (c.moveToNext()) add(com.onyxnotes.audio.Recording(
                     c.getLong(0), c.getString(1), c.getLong(2), if (c.isNull(3)) null else c.getString(3), c.getString(4),
                     c.getLong(5), c.getLong(6), com.onyxnotes.audio.AudioTimeline.decode(c.getString(7)), c.getInt(8) != 0,
+                    c.getString(9),
                 ))
             }
         }
 
     fun insertRecording(uuid: String, notebookId: Long, pageUuid: String?, title: String, startedAt: Long,
-                        segments: List<com.onyxnotes.audio.AudioSegment>): Long {
+                        segments: List<com.onyxnotes.audio.AudioSegment>, ext: String = "aac"): Long {
         val id = writableDatabase.insertOrThrow("recordings", null, ContentValues().apply {
-            put("uuid", uuid); put("notebook_id", notebookId); put("page_uuid", pageUuid); put("title", title)
+            put("uuid", uuid); put("notebook_id", notebookId); put("page_uuid", pageUuid); put("title", title); put("ext", ext)
             put("started_at", startedAt); put("segments", com.onyxnotes.audio.AudioTimeline.encode(segments)); put("finished", 0)
         })
         touchNotebook(notebookId)
@@ -377,6 +382,8 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     fun getRecording(id: Long) = readRecordings("id=?", arrayOf(id.toString())).firstOrNull()
     fun listRecordings(notebookId: Long) = readRecordings("notebook_id=?", arrayOf(notebookId.toString()))
     fun unfinishedRecordings() = readRecordings("finished=0", null)
+    /** Every clip, newest first, for the library-wide list. */
+    fun allRecordingsNewestFirst() = allRecordings().sortedByDescending { it.startedAt }
     fun allRecordings() = readRecordings("1=1", null)
     fun allRecordingUuids(): Set<String> = allRecordings().map { it.uuid }.toSet()
 

@@ -21,7 +21,12 @@ data class Recording(
     val durationMs: Long,
     val segments: List<AudioSegment>,
     val finished: Boolean,
-)
+    /** Audio file type: "aac" for clips recorded here, the original type for imported ones. */
+    val ext: String = AudioFiles.EXTENSION,
+) {
+    /** Imported clips (and very old recordings) aren't linked to handwriting. */
+    val linkedToWriting get() = segments.isNotEmpty()
+}
 
 /**
  * Links handwriting to audio. Every stroke has the time it was written; a recording knows when it
