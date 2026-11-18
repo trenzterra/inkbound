@@ -279,7 +279,19 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun setInputPaused(paused: Boolean) {
         this.paused = paused
-        input?.setPaused(paused)
+        input?.setPaused(paused || uiHold)
+    }
+
+    private var uiHold = false
+
+    /**
+     * While a toolbar is being touched, the pen layer steps aside: on Boox, low-latency pen mode
+     * holds back screen updates of everything else, which would make buttons seem unresponsive.
+     */
+    fun holdInputForUi(hold: Boolean) {
+        if (uiHold == hold) return
+        uiHold = hold
+        input?.setPaused(paused || uiHold)
     }
 
     /** Re-add strokes (undo of erase / redo of draw). */

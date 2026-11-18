@@ -189,10 +189,66 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.canvas.setInputPaused(false)
         ticker.post(tick)
         refreshRecordings()
+        stayAwake()
+    }
+
+    // ------------------------------------------------------------------ staying responsive
+
+    private val canvasRect = android.graphics.Rect()
+    private val releaseUiHold = Runnable { b.canvas.holdInputForUi(false) }
+
+    /**
+     * Touches outside the page (toolbars, player, selection bar) pause the pen layer for a moment
+     * so the buttons respond and redraw at once, and any touch keeps the screen awake.
+     */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            stayAwake()
+            b.canvas.getGlobalVisibleRect(canvasRect)
+            if (!canvasRect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                ticker.removeCallbacks(releaseUiHold)
+                b.canvas.holdInputForUi(true)
+            }
+        }
+        val handled = super.dispatchTouchEvent(ev)
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_UP || ev.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+            ticker.removeCallbacks(releaseUiHold)
+            ticker.postDelayed(releaseUiHold, 600) // let the button's screen update finish first
+        }
+        return handled
+    }
+
+    private val keepAwakePrefs get() = getSharedPreferences("display", MODE_PRIVATE)
+    private val keepAwake get() = keepAwakePrefs.getBoolean("keep_awake", true)
+    private val awakeTimeout = Runnable { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+
+    /**
+     * Keeps the screen (and its touch layer) on while you're using the notebook, so the Boox
+     * doesn't switch touch off after its screen timeout while the e-ink page still shows.
+     * Released after [AWAKE_MINUTES] without any touch or pen input, to save the battery.
+     */
+    private fun stayAwake() {
+        ticker.removeCallbacks(awakeTimeout)
+        if (!keepAwake) { awakeTimeout.run(); return }
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        ticker.postDelayed(awakeTimeout, AWAKE_MINUTES * 60_000L)
+    }
+    private val AWAKE_MINUTES = 20
+
+    private fun keepAwakeDialog() {
+        val opts = arrayOf("On: stay awake while I'm writing (sleeps after $AWAKE_MINUTES minutes unused)", "Off: use the device's screen timeout")
+        show(AlertDialog.Builder(this).setTitle("Keep the screen awake")
+            .setSingleChoiceItems(opts, if (keepAwake) 0 else 1) { d, w ->
+                keepAwakePrefs.edit().putBoolean("keep_awake", w == 0).apply()
+                stayAwake(); d.dismiss()
+            }.setNegativeButton("Cancel", null).create())
     }
 
     override fun onPause() {
         ticker.removeCallbacks(tick)
+        ticker.removeCallbacks(awakeTimeout); ticker.removeCallbacks(releaseUiHold)
+        b.canvas.holdInputForUi(false)
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         b.canvas.setInputPaused(true)
         super.onPause()
         if (::notebook.isInitialized) {
@@ -517,6 +573,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     // ------------------------------------------------------------------ ink events
 
     override fun onStrokeAdded(stroke: Stroke) {
+        stayAwake() // pen input comes through the Onyx layer, not as touches
         undo.addLast(Action.Add(listOf(stroke))); redo.clear()
         trimUndo()
         DbWriter.write { db.insertStrokes(notebook.id, listOf(stroke)) }
@@ -1030,6 +1087,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             menu.add(0, 11, 0, "Toolbar position (top / side)…")
             menu.add(0, 12, 0, "Fit pages to screen")
             menu.add(0, 13, 0, "Audio clips…")
+            menu.add(0, 14, 0, "Keep the screen awake…")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> addPage(pageIndex)
@@ -1045,6 +1103,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     11 -> toolbarDialog()
                     12 -> fitPagesToScreen()
                     13 -> clipsDialog()
+                    14 -> keepAwakeDialog()
                 }
                 true
             }
