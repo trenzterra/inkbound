@@ -52,6 +52,9 @@ interface InkInput {
     /** Deep e-ink refresh to clear ghosting. */
     fun fullScreenRefresh() {}
 
+    /** Lets screen updates of the rest of the UI through (Boox pen mode can hold them back). */
+    fun releaseHeldUpdates() {}
+
     /** Forward non-raw touch events. Returns true if consumed. */
     fun onTouchEvent(event: MotionEvent): Boolean = false
 

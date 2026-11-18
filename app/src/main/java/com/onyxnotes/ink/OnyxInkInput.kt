@@ -158,6 +158,13 @@ class OnyxInkInput(
         helper.setRawDrawingEnabled(true)
     }
 
+    override fun releaseHeldUpdates() {
+        if (!opened || paused) return
+        // Stepping out of raw-drawing mode for a moment lets the e-ink controller show the
+        // toolbar and other views' pending updates; the page itself is already on our surface.
+        runCatching { helper.setRawDrawingEnabled(false); helper.setRawDrawingEnabled(true) }
+    }
+
     override fun fullScreenRefresh() {
         runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
     }

@@ -189,7 +189,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.canvas.setInputPaused(false)
         ticker.post(tick)
         refreshRecordings()
-        stayAwake()
+        ticker.postDelayed(releaseHeld, PEN_IDLE_MS)
     }
 
     // ------------------------------------------------------------------ staying responsive
@@ -199,11 +199,10 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     /**
      * Touches outside the page (toolbars, player, selection bar) pause the pen layer for a moment
-     * so the buttons respond and redraw at once, and any touch keeps the screen awake.
+     * so the buttons respond and redraw at once.
      */
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-            stayAwake()
             b.canvas.getGlobalVisibleRect(canvasRect)
             if (!canvasRect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
                 ticker.removeCallbacks(releaseUiHold)
@@ -218,37 +217,33 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         return handled
     }
 
-    private val keepAwakePrefs get() = getSharedPreferences("display", MODE_PRIVATE)
-    private val keepAwake get() = keepAwakePrefs.getBoolean("keep_awake", true)
-    private val awakeTimeout = Runnable { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-
     /**
-     * Keeps the screen (and its touch layer) on while you're using the notebook, so the Boox
-     * doesn't switch touch off after its screen timeout while the e-ink page still shows.
-     * Released after [AWAKE_MINUTES] without any touch or pen input, to save the battery.
+     * The Boox pen layer can hold back screen updates of the toolbars while it's active, which
+     * makes them look stuck. Shortly after you stop writing, and then every few seconds while the
+     * pen is idle, the held updates are let through, so the toolbars always come back by themselves.
      */
-    private fun stayAwake() {
-        ticker.removeCallbacks(awakeTimeout)
-        if (!keepAwake) { awakeTimeout.run(); return }
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        ticker.postDelayed(awakeTimeout, AWAKE_MINUTES * 60_000L)
+    private val releaseHeld = object : Runnable {
+        override fun run() {
+            val idle = android.os.SystemClock.uptimeMillis() - b.canvas.lastPenInputAt
+            if (idle >= PEN_IDLE_MS) b.canvas.releaseHeldUpdates()
+            ticker.removeCallbacks(this)
+            ticker.postDelayed(this, if (idle >= PEN_IDLE_MS) HELD_UPDATE_INTERVAL_MS else PEN_IDLE_MS - idle + 50)
+        }
     }
-    private val AWAKE_MINUTES = 20
+    private val PEN_IDLE_MS = 1500L
+    private val HELD_UPDATE_INTERVAL_MS = 5000L
 
-    private fun keepAwakeDialog() {
-        val opts = arrayOf("On: stay awake while I'm writing (sleeps after $AWAKE_MINUTES minutes unused)", "Off: use the device's screen timeout")
-        show(AlertDialog.Builder(this).setTitle("Keep the screen awake")
-            .setSingleChoiceItems(opts, if (keepAwake) 0 else 1) { d, w ->
-                keepAwakePrefs.edit().putBoolean("keep_awake", w == 0).apply()
-                stayAwake(); d.dismiss()
-            }.setNegativeButton("Cancel", null).create())
+    /** Pen input just happened: let held updates through once it pauses. */
+    private fun penActivity() {
+        b.canvas.markPenInput()
+        ticker.removeCallbacks(releaseHeld)
+        ticker.postDelayed(releaseHeld, PEN_IDLE_MS + 50)
     }
 
     override fun onPause() {
         ticker.removeCallbacks(tick)
-        ticker.removeCallbacks(awakeTimeout); ticker.removeCallbacks(releaseUiHold)
+        ticker.removeCallbacks(releaseHeld); ticker.removeCallbacks(releaseUiHold)
         b.canvas.holdInputForUi(false)
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         b.canvas.setInputPaused(true)
         super.onPause()
         if (::notebook.isInitialized) {
@@ -573,7 +568,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     // ------------------------------------------------------------------ ink events
 
     override fun onStrokeAdded(stroke: Stroke) {
-        stayAwake() // pen input comes through the Onyx layer, not as touches
+        penActivity()
         undo.addLast(Action.Add(listOf(stroke))); redo.clear()
         trimUndo()
         DbWriter.write { db.insertStrokes(notebook.id, listOf(stroke)) }
@@ -581,6 +576,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     override fun onStrokesErased(strokes: List<Stroke>) {
+        penActivity()
         undo.addLast(Action.Erase(strokes)); redo.clear()
         trimUndo()
         DbWriter.write { db.deleteStrokes(notebook.id, strokes.map { it.id }) }
@@ -1087,7 +1083,6 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             menu.add(0, 11, 0, "Toolbar position (top / side)…")
             menu.add(0, 12, 0, "Fit pages to screen")
             menu.add(0, 13, 0, "Audio clips…")
-            menu.add(0, 14, 0, "Keep the screen awake…")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> addPage(pageIndex)
@@ -1103,7 +1098,6 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     11 -> toolbarDialog()
                     12 -> fitPagesToScreen()
                     13 -> clipsDialog()
-                    14 -> keepAwakeDialog()
                 }
                 true
             }

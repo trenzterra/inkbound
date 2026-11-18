@@ -284,6 +284,15 @@ class InkCanvasView @JvmOverloads constructor(
 
     private var uiHold = false
 
+    /** When pen input last arrived (uptime ms). */
+    var lastPenInputAt = 0L
+        private set
+
+    fun markPenInput() { lastPenInputAt = android.os.SystemClock.uptimeMillis() }
+
+    /** See [InkInput.releaseHeldUpdates]. */
+    fun releaseHeldUpdates() = input?.releaseHeldUpdates()
+
     /**
      * While a toolbar is being touched, the pen layer steps aside: on Boox, low-latency pen mode
      * holds back screen updates of everything else, which would make buttons seem unresponsive.
