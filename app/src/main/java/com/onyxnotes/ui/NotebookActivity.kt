@@ -80,6 +80,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private var pageIndex = 0
     private var eraser = false
     private var selecting = false
+    private var listening = false
 
     // Audio
     private val player = AudioPlayer()
@@ -316,15 +317,19 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.title.setOnClickListener { renameDialog() }
         penButtons.forEach { (pen, view) ->
             view.setOnClickListener {
-                if (pens.pen == pen && !eraser && !selecting) colorDialog() else { pens.pen = pen; eraser = false; selecting = false; applyPen() }
+                if (pens.pen == pen && !eraser && !selecting && !listening) colorDialog() else { pens.pen = pen; eraser = false; selecting = false; listening = false; applyPen() }
             }
         }
         b.eraser.setOnClickListener {
             // Tap once to pick the eraser; tap it again for its options.
-            if (eraser) eraserDialog() else { eraser = true; selecting = false; applyPen() }
+            if (eraser) eraserDialog() else { eraser = true; selecting = false; listening = false; applyPen() }
         }
         b.eraser.setOnLongClickListener { eraserDialog(); true }
-        b.selectTool.setOnClickListener { selecting = !selecting; eraser = false; applyPen() }
+        b.selectTool.setOnClickListener { selecting = !selecting; eraser = false; listening = false; applyPen() }
+        b.listenTool.setOnClickListener {
+            listening = !listening; eraser = false; selecting = false; applyPen()
+            if (listening) toast("Listen: tap writing with the pen to hear what was said when you wrote it. Pick a pen to write again.")
+        }
         b.selDone.setOnClickListener { selecting = false; applyPen() }
         b.selCopy.setOnClickListener { copySelection() }
         b.selHear.setOnClickListener {
@@ -352,9 +357,10 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun applyPen() {
         val pen = pens.pen
-        penButtons.forEach { (p, v) -> v.isSelected = p == pen && !eraser && !selecting }
+        penButtons.forEach { (p, v) -> v.isSelected = p == pen && !eraser && !selecting && !listening }
         b.eraser.isSelected = eraser
         b.selectTool.isSelected = selecting
+        b.listenTool.isSelected = listening
         updateTopRow()
         b.canvas.setSelectTool(selecting)
         updateSelectionBar()
@@ -369,6 +375,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         )
         b.canvas.setPen(pen, pens.color(pen), pens.width(pen))
         b.canvas.setEraserTool(eraser)
+        b.canvas.setListenTool(listening)
         b.canvas.eraseWholeStrokes = pens.eraseWholeStrokes
         b.canvas.eraserRadius = pens.eraserRadius
         b.eraser.text = if (pens.eraseWholeStrokes) "Eraser" else "Erase area"
@@ -395,7 +402,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             .setPositiveButton("OK") { _, _ ->
                 pens.eraseWholeStrokes = modeGroup.checkedRadioButtonId == 100
                 pens.eraserRadius = PenSettings.ERASER_SIZES[(sizeGroup.checkedRadioButtonId - 200).coerceIn(0, PenSettings.ERASER_SIZES.size - 1)]
-                eraser = true; selecting = false
+                eraser = true; selecting = false; listening = false
                 applyPen()
             }.setNegativeButton("Cancel", null).create())
     }
@@ -616,6 +623,11 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         trimUndo()
         DbWriter.write { db.deleteStrokes(notebook.id, strokes.map { it.id }) }
         updateNav()
+    }
+
+    override fun onListenTap(pageX: Float, pageY: Float) {
+        if (recordings.none { it.linkedToWriting }) { toast("No writing in this notebook is linked to a recording yet."); return }
+        playAudioForWritingAt(pageX, pageY, fromListenTool = true)
     }
 
     override fun onStrokesSplit(removed: List<Stroke>, added: List<Stroke>) {
@@ -905,7 +917,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             if (side) { topMargin = dp(6); bottomMargin = dp(8); gravity = android.view.Gravity.CENTER_HORIZONTAL }
             else { marginStart = dp(4); marginEnd = dp(10) }
         }
-        for (v in listOf(b.penBallpoint, b.penFountain, b.penPencil, b.penBrush, b.penMarker, b.eraser, b.selectTool)) {
+        for (v in listOf(b.penBallpoint, b.penFountain, b.penPencil, b.penBrush, b.penMarker, b.eraser, b.selectTool, b.listenTool)) {
             (v.layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
                 marginEnd = if (side) 0 else dp(4); bottomMargin = if (side) dp(4) else 0
             }
@@ -1217,6 +1229,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                 AudioFiles.repairInterrupted(this@NotebookActivity, RecordingService.state.value.uuid)
                 db.listRecordings(notebook.id)
             }
+            val any = recordings.any { it.linkedToWriting && it.finished }
+            b.listenTool.visibility = if (any) View.VISIBLE else View.GONE
+            if (!any && listening) { listening = false; applyPen() }
         }
     }
 
@@ -1224,14 +1239,15 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
      * Finger tap on handwriting: play the recording from when it was written (a couple of seconds
      * earlier, so you hear the lead-in).
      */
-    private fun playAudioForWritingAt(pageX: Float, pageY: Float): Boolean {
+    private fun playAudioForWritingAt(pageX: Float, pageY: Float, fromListenTool: Boolean = false): Boolean {
         val linked = recordings.filter { it.linkedToWriting }
         if (linked.isEmpty()) return false
         // Fingers are wide and e-ink touch isn't precise: take the nearest writing that has audio,
         // within about half a centimetre.
         val stroke = b.canvas.nearestStroke(pageX, pageY, 60f) { s -> linked.any { AudioTimeline.offsetAt(it.segments, s.createdAt) != null } }
         if (stroke == null) {
-            if (b.canvas.nearestStroke(pageX, pageY, 30f) != null && pdfLinks.isEmpty())
+            if (fromListenTool) toast(if (b.canvas.nearestStroke(pageX, pageY, 30f) != null) "This writing wasn't made while recording, so there's no audio for it." else "Tap on writing to hear it.")
+            else if (b.canvas.nearestStroke(pageX, pageY, 30f) != null && pdfLinks.isEmpty())
                 toast("This writing wasn't made while recording, so there's no audio for it.")
             return false
         }

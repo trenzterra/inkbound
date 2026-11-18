@@ -181,6 +181,7 @@
             <TextView android:id="@+id/penMarker" style="@style/PenButton" android:drawableTop="@drawable/ic_pen_marker" android:text="Highlight" />
             <TextView android:id="@+id/eraser" style="@style/PenButton" android:drawableTop="@drawable/ic_eraser" android:text="Eraser" />
             <TextView android:id="@+id/selectTool" style="@style/PenButton" android:drawableTop="@drawable/ic_select" android:text="Select" />
+            <TextView android:id="@+id/listenTool" style="@style/PenButton" android:drawableTop="@drawable/ic_play" android:text="Listen" android:visibility="gone" />
 
             <View android:id="@+id/toolDivider" android:layout_width="1dp" android:layout_height="40dp" android:layout_marginStart="4dp" android:layout_marginEnd="10dp" android:background="#999999" />
 

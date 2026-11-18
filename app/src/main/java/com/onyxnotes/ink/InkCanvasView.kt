@@ -37,6 +37,8 @@ class InkCanvasView @JvmOverloads constructor(
         fun onStrokesErased(strokes: List<Stroke>)
         /** Area eraser: [removed] strokes were replaced by what's left of them, [added]. */
         fun onStrokesSplit(removed: List<Stroke>, added: List<Stroke>) {}
+        /** Pen tap with the listen tool. */
+        fun onListenTap(pageX: Float, pageY: Float) {}
         /** Finger swipe: +1 next page, -1 previous page. */
         fun onSwipe(direction: Int)
         /** Finger tap at a point in page units (used to follow PDF links). Return true if handled. */
@@ -210,9 +212,16 @@ class InkCanvasView @JvmOverloads constructor(
     /** Pause pen capture while dialogs/menus cover the canvas. */
     // ------------------------------------------------------------------ selection
 
+    /** Listen tool: pen taps play the audio of the writing tapped (see [Listener.onTap]). */
+    private var listenTool = false
+    fun setListenTool(enabled: Boolean) {
+        listenTool = enabled
+        input?.setSelectTool(selectTool || enabled)
+    }
+
     fun setSelectTool(enabled: Boolean) {
         selectTool = enabled
-        input?.setSelectTool(enabled)
+        input?.setSelectTool(enabled || listenTool)
         if (!enabled && selected.isNotEmpty()) clearSelection()
     }
 
@@ -241,6 +250,12 @@ class InkCanvasView @JvmOverloads constructor(
     override fun onSelectPath(points: FloatArray) {
         if (pageId < 0 || points.isEmpty()) return
         val pts = toPage(points)
+        if (listenTool) {
+            // A pen tap (or short touch) in listen mode: where it started is what was meant.
+            refreshSurface() // clear the dashed trace
+            listener?.onListenTap(pts[0], pts[1])
+            return
+        }
         val box = Selection.bounds(selectedStrokes)
         val n = pts.size / 3
         val startsOnSelection = box != null && RectF(box).apply { inset(-24f, -24f) }.contains(pts[0], pts[1])
@@ -560,7 +575,8 @@ class InkCanvasView @JvmOverloads constructor(
     private var tapCandidate = false
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) {
+        val tool = event.getToolType(0)
+        if (tool == MotionEvent.TOOL_TYPE_FINGER || tool == MotionEvent.TOOL_TYPE_UNKNOWN) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { tapCandidate = true; tapX = event.x; tapY = event.y }
                 MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> tapCandidate = false
