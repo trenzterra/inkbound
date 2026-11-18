@@ -368,8 +368,27 @@ class InkCanvasView @JvmOverloads constructor(
 
     /** Full repaint that is guaranteed to become visible (leaves raw-drawing mode briefly). */
     private fun refreshSurface() {
+        unrevealed.setEmpty()
         val inp = input
         if (inp == null) blit(null) else inp.redrawSurface { blit(null) }
+    }
+
+    /** Where new strokes were painted since the screen last showed our own copy of the page. */
+    private val unrevealed = Rect()
+
+    /**
+     * Shows our own copy of the newest strokes. On Boox, parts of the screen (often a corner
+     * under a system overlay) don't get the fast pen ink, and our copy isn't shown while pen mode
+     * is on, so writing there would stay invisible until the next page turn. Called when the
+     * pen pauses. Returns false if there was nothing to show.
+     */
+    fun revealRecentInk(): Boolean {
+        if (unrevealed.isEmpty) return false
+        val r = Rect(unrevealed)
+        unrevealed.setEmpty()
+        val inp = input
+        if (inp == null) blit(r) else inp.redrawSurface { blit(r) }
+        return true
     }
 
     private fun viewRectOf(s: Stroke): Rect {
@@ -430,7 +449,9 @@ class InkCanvasView @JvmOverloads constructor(
         if (input?.isLowLatency == true) {
             // Fast ink is already on screen; paint our copy into the bitmap and surface region.
             drawStrokeToContent(stroke)
-            blit(viewRectOf(stroke))
+            val r = viewRectOf(stroke)
+            blit(r)
+            unrevealed.union(r)
         } else {
             // Generic path drew approximate live segments; re-render the stroke properly.
             rebuildContent()
