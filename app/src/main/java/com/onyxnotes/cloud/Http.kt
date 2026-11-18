@@ -32,15 +32,19 @@ internal object Http {
         body: ByteArray? = null, bodyOffset: Int = 0, bodyLength: Int = body?.size ?: 0,
     ): Response = try {
         send(method, url, headers, body, bodyOffset, bodyLength)
-    } catch (e: java.net.UnknownHostException) {
-        throw NetworkError("Can't reach ${host(url)}. This device seems to be offline, or something on the network " +
+    } catch (e: IOException) {
+        throw explain(e, url)
+    }
+
+    /** Turns a low-level network failure into a [NetworkError] that says what to do; others pass through. */
+    fun explain(e: IOException, url: String): IOException = when (e) {
+        is NetworkError, is HttpError -> e
+        is java.net.UnknownHostException -> NetworkError("Can't reach ${host(url)}. This device seems to be offline, or something on the network " +
             "(Private DNS, an ad blocker, a VPN, or a Wi-Fi login page) is blocking it. Check Wi-Fi and try again.", e)
-    } catch (e: java.net.ConnectException) {
-        throw NetworkError("Can't connect to ${host(url)}. Check that Wi-Fi is on and working, then try again.", e)
-    } catch (e: java.net.SocketTimeoutException) {
-        throw NetworkError("${host(url)} took too long to answer. The connection may be slow; try again.", e)
-    } catch (e: javax.net.ssl.SSLException) {
-        throw NetworkError("A secure connection to ${host(url)} couldn't be made. If this Wi-Fi needs a login page, open the browser and sign in first.", e)
+        is java.net.ConnectException -> NetworkError("Can't connect to ${host(url)}. Check that Wi-Fi is on and working, then try again.", e)
+        is java.net.SocketTimeoutException -> NetworkError("${host(url)} took too long to answer. The connection may be slow; try again.", e)
+        is javax.net.ssl.SSLException -> NetworkError("A secure connection to ${host(url)} couldn't be made. If this Wi-Fi needs a login page, open the browser and sign in first.", e)
+        else -> e
     }
 
     private fun host(url: String) = runCatching { URL(url).host }.getOrDefault(url)

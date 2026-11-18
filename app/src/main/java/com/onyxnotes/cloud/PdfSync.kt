@@ -94,8 +94,31 @@ object PdfSync {
             uploaded++
         }
 
-        // Notebooks and recordings that no longer exist: remove their files.
-        val current = wanted.map { it.first.uuid }.toSet() + recordings.map { "a:" + it.uuid }
+        // Finished transcripts: a text file next to the audio, re-uploaded if it changes.
+        val transcribed = recordings.filter { it.transcriptDone && !it.transcript.isNullOrEmpty() }
+        for (r in transcribed) {
+            val audio = state["a:" + r.uuid] ?: continue
+            val path = audio.path.substringBeforeLast('.') + ".txt"
+            val text = r.title + "\n\n" + com.onyxnotes.transcribe.Transcript.plainText(r.transcript!!, withTimes = true) + "\n"
+            val stamp = text.hashCode().toLong()
+            val e = state["t:" + r.uuid]
+            if (e != null && e.path == path && e.stamp == stamp) continue
+            progress("Uploading transcripts to ${acc.displayName}… ${r.title}")
+            val tmp = File(c.cacheDir, "sync-${System.nanoTime()}.txt")
+            try {
+                tmp.writeText(text)
+                val parts = path.split('/')
+                val id = acc.uploadFile(tmp, parts.dropLast(1), parts.last(), "text/plain")
+                if (e != null && e.id.isNotEmpty() && e.id != id) runCatching { acc.deleteRemote(e.id) }
+                state["t:" + r.uuid] = Entry(path, id, stamp)
+                save(acc, state)
+                uploaded++
+            } finally { tmp.delete() }
+        }
+
+        // Notebooks, recordings and transcripts that no longer exist: remove their files.
+        val current = wanted.map { it.first.uuid }.toSet() + recordings.map { "a:" + it.uuid } +
+            transcribed.filter { state.containsKey("a:" + it.uuid) }.map { "t:" + it.uuid }
         for (gone in state.keys - current) {
             state[gone]?.id?.let { runCatching { acc.deleteRemote(it) } }
             state.remove(gone)

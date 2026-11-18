@@ -53,9 +53,14 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         private const val EXTRA_ID = "notebook_id"
         private const val EXTRA_FROM_CONTENTS = "from_contents"
         private const val STATE_PAGE = "page_index"
+        private const val EXTRA_PLAY_UUID = "play_uuid"
+        private const val EXTRA_PLAY_MS = "play_ms"
         fun intent(c: Context, notebookId: Long, fromContents: Boolean = false) =
             Intent(c, NotebookActivity::class.java).putExtra(EXTRA_ID, notebookId)
                 .putExtra(EXTRA_FROM_CONTENTS, fromContents)
+        /** Opens a notebook and plays one of its clips from [fromMs] (e.g. a transcript search result). */
+        fun playIntent(c: Context, notebookId: Long, clipUuid: String, fromMs: Long) =
+            intent(c, notebookId).putExtra(EXTRA_PLAY_UUID, clipUuid).putExtra(EXTRA_PLAY_MS, fromMs)
     }
 
     private sealed class Action {
@@ -229,6 +234,25 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         lifecycleScope.launch {
             repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
                 RecordingService.state.collect { updateRecordingUi(); refreshRecordings() }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                var wasActive = false
+                com.onyxnotes.transcribe.TranscribeService.state.collect { st ->
+                    if (wasActive && !st.active) {
+                        refreshRecordings()
+                        st.lastError?.let { toast("Transcription stopped: $it") }
+                    }
+                    wasActive = st.active
+                }
+            }
+        }
+        intent.getStringExtra(EXTRA_PLAY_UUID)?.let { uuid ->
+            val ms = intent.getLongExtra(EXTRA_PLAY_MS, 0)
+            intent.removeExtra(EXTRA_PLAY_UUID)
+            lifecycleScope.launch {
+                DbWriter.read { db.listRecordings(notebook.id) }.firstOrNull { it.uuid == uuid }?.let { openPlayer(it, ms) }
             }
         }
         b.subNotebooks.setOnClickListener {
@@ -1162,6 +1186,10 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             else if (!live.active) action("Record a new clip", R.drawable.ic_mic) { micClicked(b.mic) }
             action("Add an audio file (MP3, M4A, WAV…)", R.drawable.ic_import) { importClip.launch("audio/*") }
             if (recordings.any { it.finished }) action("Save all clips to a folder…", R.drawable.ic_forward) { saveAllClips.launch(null) }
+            val untranscribed = recordings.filter { it.finished && !it.transcriptDone && !com.onyxnotes.transcribe.TranscribeService.state.value.isBusyWith(it.id) }
+            if (untranscribed.size > 1) action("Transcribe all ${untranscribed.size} clips without a transcript", R.drawable.ic_list) { transcribe(untranscribed) }
+            action("Search what was said…", R.drawable.ic_toc) { searchTranscripts() }
+            action("Transcription settings…", R.drawable.ic_more) { speechModelDialog(null) }
             list.addView(View(this@NotebookActivity).apply { setBackgroundColor(0xFF999999.toInt()); layoutParams = android.widget.LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(0, dp(6), 0, dp(6)) } })
             if (recordings.isEmpty()) list.addView(android.widget.TextView(this@NotebookActivity).apply {
                 text = "No clips yet. Record one (anything you write meanwhile is linked to it) or add an audio file."
@@ -1171,6 +1199,14 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                 val page = pages.indexOfFirst { it.uuid == r.pageUuid }.takeIf { it >= 0 }?.let { " · page ${it + 1}" } ?: ""
                 val state = if (r.finished) RecordingService.formatTime(r.durationMs) else "recording…"
                 val kind = if (r.linkedToWriting || !r.finished) "" else " · ${r.ext.uppercase()} file"
+                val ts = com.onyxnotes.transcribe.TranscribeService.state.value
+                val tr = when {
+                    ts.recordingId == r.id -> " · transcribing ${ts.percent}%"
+                    r.id in ts.queued -> " · waiting to transcribe"
+                    r.transcriptDone -> " · transcript"
+                    r.transcriptPartial -> " · transcript ${r.transcriptPercent()}% done"
+                    else -> ""
+                }
                 val row = android.widget.LinearLayout(this@NotebookActivity).apply { gravity = android.view.Gravity.CENTER_VERTICAL; minimumHeight = dp(60) }
                 val playing = player.recording?.uuid == r.uuid && player.isPlaying
                 row.addView(android.widget.ImageView(this@NotebookActivity).apply {
@@ -1183,7 +1219,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     }
                 }, android.widget.LinearLayout.LayoutParams(dp(52), dp(52)))
                 row.addView(android.widget.TextView(this@NotebookActivity).apply {
-                    text = "${r.title}\n${fmt.format(java.util.Date(r.startedAt))} · $state$kind$page"
+                    text = "${r.title}\n${fmt.format(java.util.Date(r.startedAt))} · $state$kind$page$tr"
                     textSize = 15f; setTextColor(android.graphics.Color.BLACK); setPadding(dp(8), dp(6), dp(8), dp(6))
                     setOnClickListener { dlg.dismiss(); if (r.finished) openPlayer(r, 0) else recordingActions(r) }
                 }, android.widget.LinearLayout.LayoutParams(0, -2, 1f))
@@ -1205,10 +1241,24 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         val page = pages.indexOfFirst { it.uuid == r.pageUuid }
         val actions = buildList {
             if (r.finished) add("Play" to { openPlayer(r, 0) })
+            val ts = com.onyxnotes.transcribe.TranscribeService.state.value
+            when {
+                ts.isBusyWith(r.id) -> add("Stop transcribing" to { com.onyxnotes.transcribe.TranscribeService.cancel(this@NotebookActivity, r.id); toast("Stopped. What's transcribed so far is kept.") })
+                !r.finished -> Unit
+                r.transcriptDone -> Unit
+                r.transcriptPartial -> add("Continue transcribing (${r.transcriptPercent()}% done)" to { transcribe(listOf(r)) })
+                else -> add("Transcribe" to { transcribe(listOf(r)) })
+            }
+            if (r.hasTranscript) add((if (r.transcriptDone) "Transcript" else "Transcript so far") to { transcriptDialog(r) })
             if (page >= 0) add("Go to page ${page + 1}" to { goTo(page) })
             add("Rename…" to { renameRecording(r) })
             if (r.finished) add("Save to…" to { clipToSave = r; saveClip.launch("${PdfExporter.safeName(r.title)}.${r.ext}" to AudioFiles.mimeFor(r.ext)) })
             if (r.finished) add("Share…" to { shareRecording(r) })
+            if (r.hasTranscript && !ts.isBusyWith(r.id)) add("Delete transcript…" to {
+                confirm("Delete the transcript of “${r.title}”?", "The audio stays; you can transcribe it again.") {
+                    lifecycleScope.launch { DbWriter.read { db.deleteTranscript(r.id) }; refreshRecordings() }
+                }
+            })
             add("Delete…" to { deleteRecording(r) })
         }
         show(AlertDialog.Builder(this).setTitle(r.title)
@@ -1238,12 +1288,194 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     private fun deleteRecording(r: Recording) {
-        confirm("Delete “${r.title}”?", "The audio is removed from this notebook (copies in older backups stay). Your writing stays.") {
+        confirm("Delete “${r.title}”?", "The audio${if (r.hasTranscript) " and its transcript are" else " is"} removed from this notebook (copies in older backups stay). Your writing stays.") {
             if (player.recording?.uuid == r.uuid) closePlayer()
+            com.onyxnotes.transcribe.TranscribeService.cancel(this, r.id)
             lifecycleScope.launch {
                 DbWriter.read { db.deleteRecording(r.id); AudioFiles.fileFor(this@NotebookActivity, r).delete() }
                 refreshRecordings()
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ transcription
+
+    /** Transcribes [clips] on this device, asking which speech model to use the first time. */
+    private fun transcribe(clips: List<Recording>) {
+        val ids = clips.filter { it.finished }.map { it.id }
+        if (ids.isEmpty()) return
+        if (com.onyxnotes.transcribe.Whisper.chosenModel(this) == null) { speechModelDialog { transcribe(clips) }; return }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        com.onyxnotes.transcribe.TranscribeService.add(this, *ids.toLongArray())
+        val model = com.onyxnotes.transcribe.Whisper.chosenModel(this)!!
+        val first = if (!com.onyxnotes.transcribe.Whisper.isInstalled(this, model)) "First the speech model is downloaded (${model.approxMb} MB, only this once). " else ""
+        toast(first + "Transcribing on this device; it carries on in the background. Progress is in the notification.")
+    }
+    private val askNotifications = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { }
+
+    /** Choose the speech model (and see how much space it takes). [then] runs after choosing. */
+    private fun speechModelDialog(then: (() -> Unit)?) {
+        val W = com.onyxnotes.transcribe.Whisper
+        val models = com.onyxnotes.transcribe.SpeechModel.entries
+        val current = W.chosenModel(this)
+        val labels = models.map { m ->
+            val have = if (W.isInstalled(this, m)) " · downloaded" else ""
+            "${m.label} (${m.approxMb} MB)$have\n${m.description}"
+        }.toTypedArray()
+        var pick = models.indexOf(current ?: com.onyxnotes.transcribe.SpeechModel.STANDARD)
+        val used = W.installedBytes(this)
+        val msg = "Transcription runs entirely on this device, in English; your audio is never uploaded. " +
+            "The speech model is downloaded once." + (if (used > 0) " Using ${used / 1_048_576} MB now." else "")
+        show(AlertDialog.Builder(this).setTitle("Speech model · English, on this device")
+            .setSingleChoiceItems(labels, pick) { _, w -> pick = w }
+            .setPositiveButton(if (then != null) "Continue" else "Save") { _, _ ->
+                W.setChosenModel(this, models[pick])
+                if (!com.onyxnotes.transcribe.TranscribeService.state.value.active) W.deleteOtherModels(this, models[pick])
+                then?.invoke()
+            }
+            .setNeutralButton("About") { _, _ ->
+                show(AlertDialog.Builder(this).setTitle("About transcription").setMessage(
+                    "$msg\n\nRoughly how long it takes depends on the model: on a Boox, expect up to about as long as the clip itself " +
+                    "with Standard, half that with Fast, and longer with Most accurate. It keeps going with the screen off; " +
+                    "if it's interrupted, choose “Continue transcribing” and it picks up where it stopped.\n\n" +
+                    "Speech engine: Whisper (whisper.cpp, MIT licence) by OpenAI and Georgi Gerganov.\n\n" +
+                    W.systemInfo(this)).setPositiveButton("OK", null).create())
+            }
+            .setNegativeButton("Cancel", null).create())
+    }
+
+    /** The transcript, one line per sentence or so; tap a line to hear it. */
+    private fun transcriptDialog(r0: Recording, highlight: String? = null) {
+        lifecycleScope.launch {
+            val r = DbWriter.read { db.getRecording(r0.id) } ?: return@launch
+            val lines = r.transcript.orEmpty()
+            val list = android.widget.LinearLayout(this@NotebookActivity).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(dp(12), dp(4), dp(12), dp(4)) }
+            lateinit var dlg: AlertDialog
+            var focus: View? = null
+            if (lines.isEmpty()) list.addView(android.widget.TextView(this@NotebookActivity).apply {
+                text = if (r.transcriptDone) "No speech was found in this clip." else "Nothing transcribed yet."; textSize = 16f; setPadding(dp(8), dp(12), dp(8), dp(12))
+            })
+            for (l in lines) {
+                val hit = highlight != null && l.text.contains(highlight, ignoreCase = true)
+                val tv = android.widget.TextView(this@NotebookActivity).apply {
+                    val t = android.text.SpannableStringBuilder()
+                    t.append(com.onyxnotes.transcribe.Transcript.time(l.startMs), android.text.style.ForegroundColorSpan(0xFF666666.toInt()), 0)
+                    t.append("   ")
+                    val from = t.length
+                    t.append(l.text)
+                    if (hit) {
+                        var i = l.text.indexOf(highlight!!, ignoreCase = true)
+                        while (i >= 0) {
+                            t.setSpan(android.text.style.BackgroundColorSpan(0xFFFFE066.toInt()), from + i, from + i + highlight.length, 0)
+                            t.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), from + i, from + i + highlight.length, 0)
+                            i = l.text.indexOf(highlight, i + highlight.length, ignoreCase = true)
+                        }
+                    }
+                    text = t; textSize = 17f; setTextColor(android.graphics.Color.BLACK)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    setOnClickListener { dlg.dismiss(); openPlayer(r, (l.startMs - 500).coerceAtLeast(0)) }
+                }
+                if (hit && focus == null) focus = tv
+                list.addView(tv)
+            }
+            if (!r.transcriptDone && r.hasTranscript) list.addView(android.widget.TextView(this@NotebookActivity).apply {
+                text = "… transcribed up to ${com.onyxnotes.transcribe.Transcript.time(r.transcriptUptoMs)} of ${com.onyxnotes.transcribe.Transcript.time(r.durationMs)}"
+                textSize = 15f; setPadding(dp(8), dp(12), dp(8), dp(12))
+            })
+            val scroll = android.widget.ScrollView(this@NotebookActivity).apply { addView(list) }
+            dlg = AlertDialog.Builder(this@NotebookActivity).setTitle(r.title)
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Copy / share…") { _, _ -> transcriptExport(r) }
+                .create()
+            show(dlg)
+            focus?.let { f -> scroll.post { scroll.scrollTo(0, (f.top - dp(40)).coerceAtLeast(0)) } }
+        }
+    }
+
+    private var transcriptToSave: Pair<String, String>? = null
+    private val saveTranscript = registerForActivityResult(Pickers.CreateTypedDocument()) { uri ->
+        val (_, text) = transcriptToSave ?: return@registerForActivityResult
+        uri ?: return@registerForActivityResult
+        lifecycleScope.launch {
+            val res = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) } } }
+            toast(if (res.isSuccess) "Transcript saved" else "Couldn't save: ${res.exceptionOrNull()?.message}")
+        }
+    }
+
+    private fun transcriptText(r: Recording, withTimes: Boolean): String {
+        val lines = r.transcript.orEmpty()
+        val date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.LONG, java.text.DateFormat.SHORT).format(java.util.Date(r.startedAt))
+        return "${r.title}\n$date · ${RecordingService.formatTime(r.durationMs)} · ${notebook.title}\n\n" +
+            com.onyxnotes.transcribe.Transcript.plainText(lines, withTimes) + "\n"
+    }
+
+    private fun transcriptExport(r: Recording) {
+        val opts = arrayOf("Copy text", "Copy text with times", "Share…", "Save as a text file…")
+        show(AlertDialog.Builder(this).setTitle("Transcript of “${r.title}”").setItems(opts) { _, w ->
+            when (w) {
+                0, 1 -> {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText(r.title, transcriptText(r, withTimes = w == 1)))
+                    toast("Transcript copied")
+                }
+                2 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"; putExtra(Intent.EXTRA_SUBJECT, r.title); putExtra(Intent.EXTRA_TEXT, transcriptText(r, false))
+                }, "Share transcript"))
+                3 -> {
+                    transcriptToSave = r.title to transcriptText(r, withTimes = true)
+                    saveTranscript.launch("${PdfExporter.safeName(r.title)}.txt" to "text/plain")
+                }
+            }
+        }.setNegativeButton("Close", null).create())
+    }
+
+    /** Finds clips (in any notebook) where something was said. */
+    private fun searchTranscripts() {
+        val input = android.widget.EditText(this).apply { hint = "Words to look for"; isSingleLine = true; setPadding(dp(20), dp(12), dp(20), dp(12)) }
+        show(AlertDialog.Builder(this).setTitle("Search what was said").setView(input)
+            .setMessage("Searches the transcripts and titles of the clips in all notebooks.")
+            .setPositiveButton("Search") { _, _ ->
+                val q = input.text.toString().trim()
+                if (q.isNotEmpty()) showSearchResults(q)
+            }.setNegativeButton("Cancel", null).create())
+    }
+
+    private fun showSearchResults(q: String) {
+        lifecycleScope.launch {
+            data class Hit(val rec: Recording, val notebookTitle: String, val line: com.onyxnotes.transcribe.TranscriptLine?)
+            val hits = DbWriter.read {
+                db.searchTranscripts(q).flatMap { r ->
+                    val nbTitle = db.getNotebook(r.notebookId)?.title ?: "?"
+                    val lines = com.onyxnotes.transcribe.Transcript.matches(r.transcript.orEmpty(), q)
+                    when {
+                        lines.isNotEmpty() -> lines.take(20).map { Hit(r, nbTitle, it) }
+                        r.title.contains(q, ignoreCase = true) -> listOf(Hit(r, nbTitle, null))
+                        else -> emptyList()
+                    }
+                }
+            }
+            if (hits.isEmpty()) {
+                show(AlertDialog.Builder(this@NotebookActivity).setTitle("“$q”")
+                    .setMessage("Not found in any clip's transcript. (Clips that haven't been transcribed can't be searched.)")
+                    .setPositiveButton("OK", null).create())
+                return@launch
+            }
+            val labels = hits.map { h ->
+                val where = if (h.rec.notebookId == notebook.id) h.rec.title else "${h.notebookTitle} › ${h.rec.title}"
+                if (h.line == null) where else "$where · ${com.onyxnotes.transcribe.Transcript.time(h.line.startMs)}\n“${h.line.text}”"
+            }.toTypedArray()
+            show(AlertDialog.Builder(this@NotebookActivity).setTitle("“$q” · ${hits.size} found")
+                .setItems(labels) { _, w ->
+                    val h = hits[w]
+                    val from = ((h.line?.startMs ?: 0) - 500).coerceAtLeast(0)
+                    if (h.rec.notebookId == notebook.id) {
+                        if (h.line == null) transcriptDialog(h.rec) else openPlayer(h.rec, from)
+                    } else startActivity(playIntent(this@NotebookActivity, h.rec.notebookId, h.rec.uuid, from))
+                }
+                .setNegativeButton("Close", null).create())
         }
     }
 

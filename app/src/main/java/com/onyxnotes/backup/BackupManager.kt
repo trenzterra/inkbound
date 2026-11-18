@@ -530,19 +530,35 @@ object BackupManager {
     /** Adds the backup's recordings that aren't on this device, attached to the restored notebooks. */
     private fun mergeRecordings(context: Context, backup: SQLiteDatabase, db: SQLiteDatabase, files: File, localIdFor: Map<Long, Long>) {
         if ("uuid" !in columns(backup, "recordings")) return // backup made before recordings existed
-        val hasExt = "ext" in columns(backup, "recordings")
+        val cols = columns(backup, "recordings")
+        val hasExt = "ext" in cols
+        val hasTranscript = "transcript" in cols
         backup.rawQuery("SELECT uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished, " +
-            (if (hasExt) "ext" else "'aac'") + " FROM recordings", null).use { c ->
+            (if (hasExt) "ext" else "'aac'") + ", " +
+            (if (hasTranscript) "transcript, transcript_upto, transcript_done" else "NULL, 0, 0") + " FROM recordings", null).use { c ->
             while (c.moveToNext()) {
                 val uuid = c.getString(0)
-                val exists = db.rawQuery("SELECT 1 FROM recordings WHERE uuid=?", arrayOf(uuid)).use { it.moveToFirst() }
-                if (exists) continue
+                fun putTranscript(v: ContentValues) = v.apply {
+                    if (c.isNull(9)) putNull("transcript") else put("transcript", c.getString(9))
+                    put("transcript_upto", c.getLong(10)); put("transcript_done", c.getInt(11))
+                }
+                val local = db.rawQuery("SELECT transcript_done, transcript_upto FROM recordings WHERE uuid=?", arrayOf(uuid)).use {
+                    if (it.moveToFirst()) (it.getInt(0) != 0) to it.getLong(1) else null
+                }
+                if (local != null) {
+                    // Already here: just take the backup's transcript if it's further along.
+                    val (localDone, localUpto) = local
+                    if (!c.isNull(9) && !localDone && (c.getInt(11) != 0 || c.getLong(10) > localUpto))
+                        db.update("recordings", putTranscript(ContentValues()), "uuid=?", arrayOf(uuid))
+                    continue
+                }
                 val notebook = localIdFor[c.getLong(1)] ?: continue
                 db.insertOrThrow("recordings", null, ContentValues().apply {
                     put("uuid", uuid); put("notebook_id", notebook)
                     if (c.isNull(2)) putNull("page_uuid") else put("page_uuid", c.getString(2))
                     put("title", c.getString(3)); put("started_at", c.getLong(4)); put("duration_ms", c.getLong(5))
                     put("segments", c.getString(6)); put("finished", c.getInt(7)); put("ext", c.getString(8))
+                    putTranscript(this)
                 })
                 val src = File(files, "$uuid.${c.getString(8)}")
                 if (src.exists()) src.copyTo(AudioFiles.fileFor(context, uuid, c.getString(8)), overwrite = true)

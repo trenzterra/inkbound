@@ -18,7 +18,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 7
+        const val DB_VERSION = 8
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
@@ -112,7 +112,10 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 duration_ms INTEGER NOT NULL DEFAULT 0,
                 segments TEXT NOT NULL DEFAULT '[]',
                 finished INTEGER NOT NULL DEFAULT 0,
-                ext TEXT NOT NULL DEFAULT 'aac')""",
+                ext TEXT NOT NULL DEFAULT 'aac',
+                transcript TEXT,
+                transcript_upto INTEGER NOT NULL DEFAULT 0,
+                transcript_done INTEGER NOT NULL DEFAULT 0)""",
             "CREATE INDEX idx_recordings_notebook ON recordings(notebook_id, started_at)",
         )
 
@@ -159,9 +162,15 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         if (oldVersion < 6) {
             // v6: audio recordings (created with today's columns).
             RECORDING_SCHEMA.forEach(db::execSQL)
-        } else if (oldVersion < 7) {
+        } else {
             // v7: clips can be imported audio files of other types.
-            db.execSQL("ALTER TABLE recordings ADD COLUMN ext TEXT NOT NULL DEFAULT 'aac'")
+            if (oldVersion < 7) db.execSQL("ALTER TABLE recordings ADD COLUMN ext TEXT NOT NULL DEFAULT 'aac'")
+            // v8: transcripts.
+            if (oldVersion < 8) {
+                db.execSQL("ALTER TABLE recordings ADD COLUMN transcript TEXT")
+                db.execSQL("ALTER TABLE recordings ADD COLUMN transcript_upto INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE recordings ADD COLUMN transcript_done INTEGER NOT NULL DEFAULT 0")
+            }
         }
     }
 
@@ -346,7 +355,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     // ---------------------------------------------------------------- audio recordings
 
-    private val recordingSelect = "SELECT id, uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished, ext FROM recordings"
+    private val recordingSelect = "SELECT id, uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished, ext, transcript, transcript_upto, transcript_done FROM recordings"
 
     private fun readRecordings(where: String, args: Array<String>?): List<com.onyxnotes.audio.Recording> =
         readableDatabase.rawQuery("$recordingSelect WHERE $where ORDER BY started_at", args).use { c ->
@@ -355,6 +364,8 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                     c.getLong(0), c.getString(1), c.getLong(2), if (c.isNull(3)) null else c.getString(3), c.getString(4),
                     c.getLong(5), c.getLong(6), com.onyxnotes.audio.AudioTimeline.decode(c.getString(7)), c.getInt(8) != 0,
                     c.getString(9),
+                    com.onyxnotes.transcribe.Transcript.decode(if (c.isNull(10)) null else c.getString(10)).takeUnless { c.isNull(10) },
+                    c.getLong(11), c.getInt(12) != 0,
                 ))
             }
         }
@@ -386,6 +397,30 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     fun allRecordingsNewestFirst() = allRecordings().sortedByDescending { it.startedAt }
     fun allRecordings() = readRecordings("1=1", null)
     fun allRecordingUuids(): Set<String> = allRecordings().map { it.uuid }.toSet()
+
+    /**
+     * Saves transcription progress: the lines so far, how far into the audio it has got, and
+     * whether it's finished. [done] also marks the notebook as changed (so it's backed up).
+     */
+    fun saveTranscript(id: Long, lines: List<com.onyxnotes.transcribe.TranscriptLine>, uptoMs: Long, done: Boolean) {
+        writableDatabase.update("recordings", ContentValues().apply {
+            put("transcript", com.onyxnotes.transcribe.Transcript.encode(lines)); put("transcript_upto", uptoMs); put("transcript_done", if (done) 1 else 0)
+        }, "id=?", arrayOf(id.toString()))
+        if (done) getRecording(id)?.let { touchNotebook(it.notebookId) }
+    }
+
+    fun deleteTranscript(id: Long) {
+        writableDatabase.update("recordings", ContentValues().apply {
+            putNull("transcript"); put("transcript_upto", 0); put("transcript_done", 0)
+        }, "id=?", arrayOf(id.toString()))
+        getRecording(id)?.let { touchNotebook(it.notebookId) }
+    }
+
+    /** Clips whose transcript (or title) contains [query], newest first. */
+    fun searchTranscripts(query: String): List<com.onyxnotes.audio.Recording> {
+        val like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        return readRecordings("(transcript LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')", arrayOf(like, like)).sortedByDescending { it.startedAt }
+    }
 
     fun renameRecording(id: Long, title: String) {
         writableDatabase.update("recordings", ContentValues().apply { put("title", title) }, "id=?", arrayOf(id.toString()))

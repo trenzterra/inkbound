@@ -23,7 +23,16 @@ data class Recording(
     val finished: Boolean,
     /** Audio file type: "aac" for clips recorded here, the original type for imported ones. */
     val ext: String = AudioFiles.EXTENSION,
+    /** What was said, with times; null if never transcribed. Partial while [transcriptDone] is false. */
+    val transcript: List<com.onyxnotes.transcribe.TranscriptLine>? = null,
+    /** How far into the audio transcription has got (to continue after an interruption). */
+    val transcriptUptoMs: Long = 0,
+    val transcriptDone: Boolean = false,
 ) {
+    val hasTranscript get() = transcript != null
+    /** Transcription was started but not finished (cancelled, or the app was stopped). */
+    val transcriptPartial get() = transcript != null && !transcriptDone
+    fun transcriptPercent() = if (durationMs <= 0) 0 else (transcriptUptoMs * 100 / durationMs).toInt().coerceIn(0, 99)
     /** Imported clips (and very old recordings) aren't linked to handwriting. */
     val linkedToWriting get() = segments.isNotEmpty()
 }

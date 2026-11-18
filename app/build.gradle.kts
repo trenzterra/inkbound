@@ -33,6 +33,24 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0.0"
+
+        // The Air 4C (and every recent Boox) is 64-bit ARM; that's also the only ABI the
+        // on-device transcription is built for.
+        ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild {
+            cmake {
+                // Always optimise: an unoptimised speech model is far too slow, even for testing.
+                arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release")
+            }
+        }
+    }
+
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -74,7 +92,12 @@ android {
 
     packaging {
         // Several Onyx SDK modules each bundle the C++ runtime.
-        jniLibs { pickFirsts += setOf("**/libc++_shared.so") }
+        jniLibs {
+            pickFirsts += setOf("**/libc++_shared.so")
+            // Native libraries are unpacked on install so the speech engine can find (and load) the
+            // CPU variant that suits the device. Also makes the APK smaller.
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*",
