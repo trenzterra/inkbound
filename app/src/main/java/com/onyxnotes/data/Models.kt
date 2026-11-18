@@ -212,3 +212,26 @@ object IdGen {
         }
     }
 }
+
+/**
+ * Typed text on a page: [text] wrapped to [width], top-left corner at ([x], [y]), all in page
+ * units. [size] is the font size in page units.
+ */
+data class TextBox(
+    val id: Long,
+    val pageId: Long,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val text: String,
+    val size: Float,
+    val color: Int,
+    val createdAt: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        /** Font sizes offered (page units; 1 unit ≈ 1 Air 4C pixel) and their names. */
+        val SIZES = floatArrayOf(26f, 34f, 46f, 64f)
+        val SIZE_NAMES = arrayOf("Small", "Normal", "Large", "Heading")
+        const val DEFAULT_SIZE = 34f
+    }
+}

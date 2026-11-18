@@ -570,6 +570,7 @@ object BackupManager {
         backup: SQLiteDatabase, db: SQLiteDatabase, backupNotebookId: Long, newNotebookId: Long, docIds: Map<Long, Long>,
     ) {
         val pageCols = columns(backup, "pages")
+        val hasTexts = "text" in columns(backup, "texts") // backups made before text boxes have none
         val hasDocs = "doc_id" in pageCols
         val hasSize = "height" in pageCols
         val hasStyle = "bg_spacing" in pageCols
@@ -615,6 +616,15 @@ object BackupManager {
                             put("created_at", sc.getLong(4))
                         })
                     }
+                }
+                if (hasTexts) backup.rawQuery(
+                    "SELECT x, y, width, text, size, color, created_at FROM texts WHERE page_id=?", arrayOf(bPage.toString())
+                ).use { tc ->
+                    while (tc.moveToNext()) db.insertOrThrow("texts", null, ContentValues().apply {
+                        put("id", IdGen.next()); put("page_id", newPage)
+                        put("x", tc.getDouble(0)); put("y", tc.getDouble(1)); put("width", tc.getDouble(2))
+                        put("text", tc.getString(3)); put("size", tc.getDouble(4)); put("color", tc.getInt(5)); put("created_at", tc.getLong(6))
+                    })
                 }
             }
         }

@@ -160,12 +160,15 @@ object PageRenderer {
         pdf: Bitmap? = null, pdfRect: RectF? = null,
         pageW: Float = PageGeometry.WIDTH, pageH: Float = PageGeometry.HEIGHT,
         style: BackgroundStyle = BackgroundStyle(),
+        texts: List<com.onyxnotes.data.TextBox> = emptyList(),
     ) {
         drawBackground(canvas, if (pdfRect != null) PageTemplate.BLANK else template, pageW, pageH, style)
         if (pdfRect != null) {
             if (pdf != null) canvas.drawBitmap(pdf, null, pdfRect, bitmapPaint)
             canvas.drawRect(pdfRect, pdfBorder)
         }
+        // Typed text under the ink, so handwritten notes can mark it up.
+        for (t in texts) TextRenderer.draw(canvas, t)
         for (s in strokes) StrokeRenderer.draw(canvas, s)
     }
 }

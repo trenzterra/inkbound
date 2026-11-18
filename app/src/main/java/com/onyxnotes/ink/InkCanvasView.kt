@@ -39,6 +39,10 @@ class InkCanvasView @JvmOverloads constructor(
         fun onStrokesSplit(removed: List<Stroke>, added: List<Stroke>) {}
         /** Pen tap with the listen tool. */
         fun onListenTap(pageX: Float, pageY: Float) {}
+        /** Pen tap with the text tool. */
+        fun onTextTap(pageX: Float, pageY: Float) {}
+        /** Pen drag with the text tool, starting at (fromX, fromY). */
+        fun onTextDrag(fromX: Float, fromY: Float, toX: Float, toY: Float) {}
         /** Finger swipe: +1 next page, -1 previous page. */
         fun onSwipe(direction: Int)
         /** Finger tap at a point in page units (used to follow PDF links). Return true if handled. */
@@ -171,8 +175,10 @@ class InkCanvasView @JvmOverloads constructor(
         pdf: android.graphics.Bitmap? = null, pdfArea: RectF? = null,
         width: Float = PageGeometry.WIDTH, height: Float = PageGeometry.HEIGHT,
         style: BackgroundStyle = BackgroundStyle(),
+        pageTexts: List<com.onyxnotes.data.TextBox> = emptyList(),
     ) {
         this.bgStyle = style
+        texts.clear(); texts.addAll(pageTexts)
         val sizeChanged = width != pageW || height != pageH
         pageW = width; pageH = height
         if (sizeChanged && this.width > 0 && this.height > 0) relayout()
@@ -212,16 +218,17 @@ class InkCanvasView @JvmOverloads constructor(
     /** Pause pen capture while dialogs/menus cover the canvas. */
     // ------------------------------------------------------------------ selection
 
-    /** Listen tool: pen taps play the audio of the writing tapped (see [Listener.onTap]). */
-    private var listenTool = false
-    fun setListenTool(enabled: Boolean) {
-        listenTool = enabled
-        input?.setSelectTool(selectTool || enabled)
+    /** Tools where a pen tap means "here": Listen (play the writing's audio) and Text. */
+    enum class TapTool { NONE, LISTEN, TEXT }
+    private var tapTool = TapTool.NONE
+    fun setTapTool(tool: TapTool) {
+        tapTool = tool
+        input?.setSelectTool(selectTool || tool != TapTool.NONE)
     }
 
     fun setSelectTool(enabled: Boolean) {
         selectTool = enabled
-        input?.setSelectTool(enabled || listenTool)
+        input?.setSelectTool(enabled || tapTool != TapTool.NONE)
         if (!enabled && selected.isNotEmpty()) clearSelection()
     }
 
@@ -250,10 +257,15 @@ class InkCanvasView @JvmOverloads constructor(
     override fun onSelectPath(points: FloatArray) {
         if (pageId < 0 || points.isEmpty()) return
         val pts = toPage(points)
-        if (listenTool) {
-            // A pen tap (or short touch) in listen mode: where it started is what was meant.
+        if (tapTool != TapTool.NONE) {
+            // A pen tap (or short touch): where it started is what was meant.
             refreshSurface() // clear the dashed trace
-            listener?.onListenTap(pts[0], pts[1])
+            val n = pts.size / 3
+            when {
+                tapTool == TapTool.LISTEN -> listener?.onListenTap(pts[0], pts[1])
+                Selection.isTap(pts) -> listener?.onTextTap(pts[0], pts[1])
+                else -> listener?.onTextDrag(pts[0], pts[1], pts[(n - 1) * 3], pts[(n - 1) * 3 + 1])
+            }
             return
         }
         val box = Selection.bounds(selectedStrokes)
@@ -357,7 +369,7 @@ class InkCanvasView @JvmOverloads constructor(
         c.save()
         c.concat(pageToView)
         c.clipRect(0f, 0f, pageW, pageH)
-        PageRenderer.drawPage(c, template, strokes, pdfBitmap, pdfRect, pageW, pageH, bgStyle)
+        PageRenderer.drawPage(c, template, strokes, pdfBitmap, pdfRect, pageW, pageH, bgStyle, texts)
         if (selected.isNotEmpty()) drawSelection(c)
         c.restore()
     }
@@ -454,6 +466,26 @@ class InkCanvasView @JvmOverloads constructor(
             blit(viewRectOf(stroke))
         }
         listener?.onStrokeAdded(stroke)
+    }
+
+    // ------------------------------------------------------------------ text boxes
+
+    private val texts = ArrayList<com.onyxnotes.data.TextBox>()
+    val pageTexts: List<com.onyxnotes.data.TextBox> get() = texts
+    val pageWidth get() = pageW
+    val pageHeight get() = pageH
+
+    /** The text box at a point (page units), with a little slack around it. */
+    fun textAt(x: Float, y: Float): com.onyxnotes.data.TextBox? =
+        texts.lastOrNull { TextRenderer.bounds(it).apply { inset(-16f, -16f) }.contains(x, y) }
+
+    /** Adds [add] (replacing any with the same id) and removes [removeIds]; redraws. */
+    fun updateTexts(add: List<com.onyxnotes.data.TextBox>, removeIds: Collection<Long> = emptyList()) {
+        val gone = removeIds.toSet() + add.map { it.id }
+        texts.removeAll { it.id in gone }
+        texts.addAll(add.filter { it.pageId == pageId })
+        texts.sortWith(compareBy({ it.createdAt }, { it.id }))
+        rebuildContent(); refreshSurface()
     }
 
     /** Erase whole strokes (true) or only the parts the eraser touches (false). */

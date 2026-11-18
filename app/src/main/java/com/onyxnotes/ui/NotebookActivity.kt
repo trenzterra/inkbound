@@ -29,6 +29,7 @@ import com.onyxnotes.data.PageSizes
 import com.onyxnotes.data.PageTemplate
 import com.onyxnotes.data.PenType
 import com.onyxnotes.data.Stroke
+import com.onyxnotes.data.TextBox
 import com.onyxnotes.databinding.ActivityNotebookBinding
 import com.onyxnotes.export.PdfExporter
 import com.onyxnotes.audio.AudioFiles
@@ -37,6 +38,8 @@ import com.onyxnotes.audio.AudioTimeline
 import com.onyxnotes.audio.Recording
 import com.onyxnotes.audio.RecordingService
 import com.onyxnotes.ink.InkCanvasView
+import com.onyxnotes.ink.TextRenderer
+import com.onyxnotes.data.IdGen
 import androidx.lifecycle.repeatOnLifecycle
 import com.onyxnotes.ink.InkClipboard
 import com.onyxnotes.ink.Selection
@@ -70,6 +73,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         class Replace(val before: List<Stroke>, val after: List<Stroke>) : Action()
         /** Area erase: [removed] strokes became [added] (what was left of them). */
         class Split(val removed: List<Stroke>, val added: List<Stroke>) : Action()
+        /** Text boxes: [before] were replaced by [after] (either may be empty: added / deleted). */
+        class Texts(val before: List<TextBox>, val after: List<TextBox>) : Action()
     }
 
     private lateinit var b: ActivityNotebookBinding
@@ -81,6 +86,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private var eraser = false
     private var selecting = false
     private var listening = false
+    private var texting = false
+    /** A transcript waiting to be placed with the next Text-tool tap. */
+    private var pendingText: String? = null
 
     // Audio
     private val player = AudioPlayer()
@@ -317,17 +325,23 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.title.setOnClickListener { renameDialog() }
         penButtons.forEach { (pen, view) ->
             view.setOnClickListener {
-                if (pens.pen == pen && !eraser && !selecting && !listening) colorDialog() else { pens.pen = pen; eraser = false; selecting = false; listening = false; applyPen() }
+                if (pens.pen == pen && !eraser && !selecting && !listening && !texting) colorDialog() else { pens.pen = pen; eraser = false; selecting = false; listening = false; texting = false; applyPen() }
             }
         }
         b.eraser.setOnClickListener {
             // Tap once to pick the eraser; tap it again for its options.
-            if (eraser) eraserDialog() else { eraser = true; selecting = false; listening = false; applyPen() }
+            if (eraser) eraserDialog() else { eraser = true; selecting = false; listening = false; texting = false; applyPen() }
         }
         b.eraser.setOnLongClickListener { eraserDialog(); true }
-        b.selectTool.setOnClickListener { selecting = !selecting; eraser = false; listening = false; applyPen() }
+        b.selectTool.setOnClickListener { selecting = !selecting; eraser = false; listening = false; texting = false; applyPen() }
+        b.textTool.setOnClickListener {
+            texting = !texting; eraser = false; selecting = false; listening = false
+            if (!texting) pendingText = null
+            applyPen()
+            if (texting) toast("Text: tap the page with the pen to type there; tap a text to edit it, or drag it to move it.")
+        }
         b.listenTool.setOnClickListener {
-            listening = !listening; eraser = false; selecting = false; applyPen()
+            listening = !listening; eraser = false; selecting = false; texting = false; applyPen()
             if (listening) toast("Listen: tap writing with the pen to hear what was said when you wrote it. Pick a pen to write again.")
         }
         b.selDone.setOnClickListener { selecting = false; applyPen() }
@@ -357,10 +371,11 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun applyPen() {
         val pen = pens.pen
-        penButtons.forEach { (p, v) -> v.isSelected = p == pen && !eraser && !selecting && !listening }
+        penButtons.forEach { (p, v) -> v.isSelected = p == pen && !eraser && !selecting && !listening && !texting }
         b.eraser.isSelected = eraser
         b.selectTool.isSelected = selecting
         b.listenTool.isSelected = listening
+        b.textTool.isSelected = texting
         updateTopRow()
         b.canvas.setSelectTool(selecting)
         updateSelectionBar()
@@ -375,7 +390,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         )
         b.canvas.setPen(pen, pens.color(pen), pens.width(pen))
         b.canvas.setEraserTool(eraser)
-        b.canvas.setListenTool(listening)
+        b.canvas.setTapTool(when { listening -> InkCanvasView.TapTool.LISTEN; texting -> InkCanvasView.TapTool.TEXT; else -> InkCanvasView.TapTool.NONE })
         b.canvas.eraseWholeStrokes = pens.eraseWholeStrokes
         b.canvas.eraserRadius = pens.eraserRadius
         b.eraser.text = if (pens.eraseWholeStrokes) "Eraser" else "Erase area"
@@ -402,7 +417,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             .setPositiveButton("OK") { _, _ ->
                 pens.eraseWholeStrokes = modeGroup.checkedRadioButtonId == 100
                 pens.eraserRadius = PenSettings.ERASER_SIZES[(sizeGroup.checkedRadioButtonId - 200).coerceIn(0, PenSettings.ERASER_SIZES.size - 1)]
-                eraser = true; selecting = false; listening = false
+                eraser = true; selecting = false; listening = false; texting = false
                 applyPen()
             }.setNegativeButton("Cancel", null).create())
     }
@@ -461,6 +476,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         undo.clear(); redo.clear()
         lifecycleScope.launch {
             val strokes = DbWriter.read { db.loadStrokes(page.id) }
+            val texts = DbWriter.read { db.loadTexts(page.id) }
             val rect = DbWriter.read { PageComposer.pdfRect(this@NotebookActivity, page) }
             val uuid = page.docId?.let { DbWriter.read { db.getDocument(it)?.uuid } }
             val links = page.docId?.let { DbWriter.read { db.docLinks(it, page.docPage) } }.orEmpty()
@@ -468,7 +484,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             val bmp = if (rect != null && uuid != null) renderPdf(uuid, page.docPage, rect) else null
             if (pages.getOrNull(pageIndex)?.id != page.id) return@launch
             pdfRect = rect; pdfUuid = uuid; pdfLinks = links
-            b.canvas.showPage(page.id, page.template, strokes, bmp, rect, page.width, page.height, page.style)
+            b.canvas.showPage(page.id, page.template, strokes, bmp, rect, page.width, page.height, page.style, texts)
             updateNav()
             updateToc(page)
             prefetch(index + 1)
@@ -630,6 +646,131 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         playAudioForWritingAt(pageX, pageY, fromListenTool = true)
     }
 
+    // ------------------------------------------------------------------ text tool
+
+    private val textPrefs get() = getSharedPreferences("text", MODE_PRIVATE)
+    private val TEXT_MARGIN = 40f
+
+    /** Colour for new text: the current pen's, except the highlighter's (too light to read). */
+    private fun textColor() = if (pens.pen == PenType.MARKER) Color.BLACK else pens.color(pens.pen)
+
+    /** Replaces text boxes [old] with [new] on screen and in the notebook (no undo entry). */
+    private fun applyTexts(old: List<TextBox>, new: List<TextBox>) {
+        b.canvas.updateTexts(new, old.map { it.id })
+        val oldIds = old.map { it.id }.toSet() - new.map { it.id }.toSet()
+        DbWriter.write { db.deleteTexts(notebook.id, oldIds); db.saveTexts(notebook.id, new) }
+        updateNav()
+    }
+
+    private fun changeTexts(old: List<TextBox>, new: List<TextBox>) {
+        if (old.isEmpty() && new.isEmpty()) return
+        applyTexts(old, new)
+        undo.addLast(Action.Texts(old, new)); redo.clear(); trimUndo()
+        updateNav()
+    }
+
+    override fun onTextTap(pageX: Float, pageY: Float) {
+        val page = pages.getOrNull(pageIndex) ?: return
+        pendingText?.let { text -> pendingText = null; placeLongText(text, pageX, pageY); return }
+        val existing = b.canvas.textAt(pageX, pageY)
+        if (existing != null) { textDialog(existing, page.id, pageX, pageY); return }
+        textDialog(null, page.id, pageX, pageY)
+    }
+
+    override fun onTextDrag(fromX: Float, fromY: Float, toX: Float, toY: Float) {
+        val t = b.canvas.textAt(fromX, fromY) ?: run { onTextTap(fromX, fromY); return }
+        val w = b.canvas.pageWidth; val h = b.canvas.pageHeight
+        val moved = t.copy(
+            x = (t.x + toX - fromX).coerceIn(0f, (w - t.width).coerceAtLeast(0f)),
+            y = (t.y + toY - fromY).coerceIn(0f, (h - t.size).coerceAtLeast(0f)),
+        )
+        changeTexts(listOf(t), listOf(moved))
+    }
+
+    /** Where a new text box goes and how wide it is: from the tap to the right margin. */
+    private fun newBoxPlace(x: Float, y: Float): Triple<Float, Float, Float> {
+        val w = b.canvas.pageWidth
+        var left = x.coerceIn(TEXT_MARGIN / 2, w - TEXT_MARGIN)
+        if (w - TEXT_MARGIN - left < 360f) left = (w - TEXT_MARGIN - 360f).coerceAtLeast(TEXT_MARGIN / 2)
+        return Triple(left, y.coerceIn(0f, b.canvas.pageHeight - 20f), w - TEXT_MARGIN - left)
+    }
+
+    /** Type new text at (x, y), or edit [t]. */
+    private fun textDialog(t: TextBox?, pageId: Long, x: Float, y: Float) {
+        val pad = dp(16)
+        val box = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(pad, dp(8), pad, 0) }
+        val input = android.widget.EditText(this).apply {
+            setText(t?.text ?: ""); setSelection(text.length)
+            minLines = 3; maxLines = 12; gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            hint = "Type here"; textSize = 18f
+        }
+        box.addView(input)
+        val sizes = android.widget.RadioGroup(this).apply { orientation = android.widget.RadioGroup.HORIZONTAL }
+        val current = t?.size ?: textPrefs.getFloat("size", TextBox.DEFAULT_SIZE)
+        TextBox.SIZES.forEachIndexed { i, _ ->
+            sizes.addView(android.widget.RadioButton(this).apply { id = 300 + i; text = TextBox.SIZE_NAMES[i]; setPadding(dp(2), dp(8), dp(10), dp(8)) })
+        }
+        sizes.check(300 + (TextBox.SIZES.indices.minByOrNull { kotlin.math.abs(TextBox.SIZES[it] - current) } ?: 1))
+        box.addView(android.widget.HorizontalScrollView(this).apply { addView(sizes) })
+        val b2 = AlertDialog.Builder(this).setTitle(if (t == null) "Add text" else "Edit text").setView(box)
+            .setPositiveButton("Done") { _, _ ->
+                val text = input.text.toString().trimEnd()
+                val size = TextBox.SIZES[(sizes.checkedRadioButtonId - 300).coerceIn(0, TextBox.SIZES.size - 1)]
+                textPrefs.edit().putFloat("size", size).apply()
+                when {
+                    t == null && text.isBlank() -> Unit
+                    t == null -> {
+                        val (left, top, width) = newBoxPlace(x, y)
+                        changeTexts(emptyList(), listOf(TextBox(IdGen.next(), pageId, left, top, width, text, size, textColor())))
+                    }
+                    text.isBlank() -> changeTexts(listOf(t), emptyList())
+                    text != t.text || size != t.size -> changeTexts(listOf(t), listOf(t.copy(text = text, size = size)))
+                }
+            }
+            .setNegativeButton("Cancel", null)
+        if (t != null) b2.setNeutralButton("Delete") { _, _ -> changeTexts(listOf(t), emptyList()) }
+        val dlg = b2.create()
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        show(dlg)
+        input.requestFocus()
+    }
+
+    /**
+     * Puts a long text (e.g. a transcript) on the page from (x, y) on, continuing on new pages
+     * inserted after this one if it doesn't fit.
+     */
+    private fun placeLongText(text: String, x: Float, y: Float) {
+        val page = pages.getOrNull(pageIndex) ?: return
+        val size = textPrefs.getFloat("size", TextBox.DEFAULT_SIZE).coerceAtMost(TextBox.SIZES[1])
+        val color = textColor()
+        val (left, top, width) = newBoxPlace(x, y)
+        val (first, rest0) = TextRenderer.split(text, size, width, b.canvas.pageHeight - TEXT_MARGIN - top)
+        val here = if (first.isNotBlank()) listOf(TextBox(IdGen.next(), page.id, left, top, width, first, size, color)) else emptyList()
+        changeTexts(emptyList(), here)
+        var rest = rest0 ?: run { toast("Transcript added. Tap it with the Text tool to edit."); return }
+        lifecycleScope.launch {
+            var added = 0
+            DbWriter.read {
+                var position = pageIndex + 1
+                val template = if (page.docId != null) notebook.template else page.template
+                val h = PageSizes.newPageHeight(this@NotebookActivity)
+                val w = com.onyxnotes.data.PageGeometry.WIDTH
+                while (rest.isNotBlank() && added < 200) {
+                    val id = db.insertPage(notebook.id, position, template, h, if (page.docId != null) BackgroundStyle() else page.style)
+                    val (part, more) = TextRenderer.split(rest, size, w - 2 * TEXT_MARGIN, h - 2 * TEXT_MARGIN)
+                    val piece = part.ifBlank { rest.take(2000) }
+                    db.saveTexts(notebook.id, listOf(TextBox(IdGen.next(), id, TEXT_MARGIN, TEXT_MARGIN, w - 2 * TEXT_MARGIN, piece, size, color)))
+                    rest = if (part.isBlank()) rest.drop(piece.length) else (more ?: "")
+                    position++; added++
+                }
+            }
+            pages = DbWriter.read { db.listPages(notebook.id) }
+            updateNav()
+            toast("Transcript added; it continues on $added new page${if (added == 1) "" else "s"} after this one.")
+        }
+    }
+
     override fun onStrokesSplit(removed: List<Stroke>, added: List<Stroke>) {
         penActivity()
         undo.addLast(Action.Split(removed, added)); redo.clear()
@@ -655,6 +796,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                 b.canvas.replaceStrokes(a.before)
                 DbWriter.write { db.insertStrokes(notebook.id, a.before) }
             }
+            is Action.Texts -> applyTexts(a.after, a.before)
             is Action.Split -> {
                 b.canvas.swapStrokes(a.added, a.removed)
                 DbWriter.write { db.deleteStrokes(notebook.id, a.added.map { it.id }); db.insertStrokes(notebook.id, a.removed) }
@@ -679,6 +821,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                 b.canvas.replaceStrokes(a.after)
                 DbWriter.write { db.insertStrokes(notebook.id, a.after) }
             }
+            is Action.Texts -> applyTexts(a.before, a.after)
             is Action.Split -> {
                 b.canvas.swapStrokes(a.removed, a.added)
                 DbWriter.write { db.deleteStrokes(notebook.id, a.removed.map { it.id }); db.insertStrokes(notebook.id, a.added) }
@@ -917,7 +1060,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             if (side) { topMargin = dp(6); bottomMargin = dp(8); gravity = android.view.Gravity.CENTER_HORIZONTAL }
             else { marginStart = dp(4); marginEnd = dp(10) }
         }
-        for (v in listOf(b.penBallpoint, b.penFountain, b.penPencil, b.penBrush, b.penMarker, b.eraser, b.selectTool, b.listenTool)) {
+        for (v in listOf(b.penBallpoint, b.penFountain, b.penPencil, b.penBrush, b.penMarker, b.eraser, b.selectTool, b.textTool, b.listenTool)) {
             (v.layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
                 marginEnd = if (side) 0 else dp(4); bottomMargin = if (side) dp(4) else 0
             }
@@ -1559,7 +1702,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     private fun transcriptExport(r: Recording) {
-        val opts = arrayOf("Copy text", "Copy text with times", "Share…", "Save as a text file…")
+        val opts = arrayOf("Copy text", "Copy text with times", "Share…", "Save as a text file…", "Put on the page…", "Put on the page with times…")
         show(AlertDialog.Builder(this).setTitle("Transcript of “${r.title}”").setItems(opts) { _, w ->
             when (w) {
                 0, 1 -> {
@@ -1573,6 +1716,14 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                 3 -> {
                     transcriptToSave = r.title to transcriptText(r, withTimes = true)
                     saveTranscript.launch("${PdfExporter.safeName(r.title)}.txt" to "text/plain")
+                }
+                4, 5 -> {
+                    val lines = r.transcript.orEmpty()
+                    if (lines.isEmpty()) { toast("This transcript is empty"); return@setItems }
+                    pendingText = com.onyxnotes.transcribe.Transcript.plainText(lines, withTimes = w == 5)
+                    texting = true; eraser = false; selecting = false; listening = false
+                    applyPen()
+                    toast("Tap the page with the pen where the transcript should start.")
                 }
             }
         }.setNegativeButton("Close", null).create())

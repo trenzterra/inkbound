@@ -64,10 +64,11 @@ internal object OriginalPdfExport {
             val outPages = ArrayList<PDPage>(pages.size)
             pages.forEachIndexed { i, page ->
                 val strokes = db.loadStrokes(page.id)
+                val texts = db.loadTexts(page.id)
                 outPages += if (page.docId == docId) {
-                    doc.getPage(page.docPage).also { if (strokes.isNotEmpty()) addInk(c, doc, it, page, strokes, painter) }
+                    doc.getPage(page.docPage).also { if (strokes.isNotEmpty() || texts.isNotEmpty()) addInk(c, doc, it, page, strokes, painter, texts) }
                 } else {
-                    handwrittenPage(doc, page, strokes, painter)
+                    handwrittenPage(doc, page, strokes, painter, texts)
                 }
                 progress(i + 1, pages.size)
             }
@@ -78,7 +79,8 @@ internal object OriginalPdfExport {
     }
 
     /** Appends a stream of vector ink to an original page, positioned exactly as on screen. */
-    private fun addInk(c: Context, doc: PDDocument, pd: PDPage, page: Page, strokes: List<Stroke>, painter: PdfInkPainter) {
+    private fun addInk(c: Context, doc: PDDocument, pd: PDPage, page: Page, strokes: List<Stroke>, painter: PdfInkPainter,
+                       texts: List<com.onyxnotes.data.TextBox> = emptyList()) {
         val rect = PageComposer.pdfRect(c, page) ?: return
         val dict = pd.cosObject
 
@@ -109,18 +111,21 @@ internal object OriginalPdfExport {
             // page units → 0..1 of the PDF page (bottom-up) → the page's own coordinates.
             cs.transform(invert(PdfExporter.placementMatrix(crop.lowerLeftX, crop.lowerLeftY, crop.width, crop.height, pd.rotation, 0f, 0f, 1f, 1f)))
             cs.transform(Matrix(1f / rect.width(), 0f, 0f, -1f / rect.height(), -rect.left / rect.width(), 1f + rect.top / rect.height()))
+            painter.drawTexts(doc, cs, texts)
             for (s in strokes) painter.drawStroke(cs, s)
         }
     }
 
     /** A handwritten page inserted between PDF pages: 595 pt wide, shaped like the notebook page. */
-    private fun handwrittenPage(doc: PDDocument, page: Page, strokes: List<Stroke>, painter: PdfInkPainter): PDPage {
+    private fun handwrittenPage(doc: PDDocument, page: Page, strokes: List<Stroke>, painter: PdfInkPainter,
+                                texts: List<com.onyxnotes.data.TextBox> = emptyList()): PDPage {
         val s = PdfExporter.PDF_WIDTH / page.width
         val hPt = page.height * s
         val pd = PDPage(PDRectangle(PdfExporter.PDF_WIDTH, hPt))
         PDPageContentStream(doc, pd).use { cs ->
             cs.transform(Matrix(s, 0f, 0f, -s, 0f, hPt))
             painter.drawTemplate(cs, page)
+            painter.drawTexts(doc, cs, texts)
             for (st in strokes) painter.drawStroke(cs, st)
         }
         return pd

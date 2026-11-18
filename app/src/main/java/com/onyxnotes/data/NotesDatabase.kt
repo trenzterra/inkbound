@@ -18,7 +18,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 8
+        const val DB_VERSION = 9
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
@@ -98,7 +98,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         )
 
         /** Tables in dependency order (parents first) — used by backups. */
-        val TABLES = listOf("documents", "doc_pages", "doc_links", "doc_outline", "notebooks", "pages", "strokes", "recordings")
+        val TABLES = listOf("documents", "doc_pages", "doc_links", "doc_outline", "notebooks", "pages", "strokes", "texts", "recordings")
 
         /** Audio recordings (files in files/audio/<uuid>.aac). */
         private val RECORDING_SCHEMA = listOf(
@@ -119,8 +119,23 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             "CREATE INDEX idx_recordings_notebook ON recordings(notebook_id, started_at)",
         )
 
+        /** Typed text boxes on pages. Positions and sizes in page units. */
+        private val TEXT_SCHEMA = listOf(
+            """CREATE TABLE texts (
+                id INTEGER PRIMARY KEY,
+                page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+                x REAL NOT NULL,
+                y REAL NOT NULL,
+                width REAL NOT NULL,
+                text TEXT NOT NULL,
+                size REAL NOT NULL,
+                color INTEGER NOT NULL,
+                created_at INTEGER NOT NULL)""",
+            "CREATE INDEX idx_texts_page ON texts(page_id)",
+        )
+
         /** Every table, for creating a fresh database (backups use this too). */
-        val FULL_SCHEMA get() = SCHEMA + RECORDING_SCHEMA
+        val FULL_SCHEMA get() = SCHEMA + RECORDING_SCHEMA + TEXT_SCHEMA
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -172,6 +187,8 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 db.execSQL("ALTER TABLE recordings ADD COLUMN transcript_done INTEGER NOT NULL DEFAULT 0")
             }
         }
+        // v9: text boxes.
+        if (oldVersion < 9) TEXT_SCHEMA.forEach(db::execSQL)
     }
 
     // ---------------------------------------------------------------- notebooks
@@ -666,6 +683,46 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             }
         }
         return out
+    }
+
+    // ---------------------------------------------------------------- text boxes
+
+    fun loadTexts(pageId: Long): MutableList<TextBox> {
+        val out = ArrayList<TextBox>()
+        readableDatabase.rawQuery(
+            "SELECT id, x, y, width, text, size, color, created_at FROM texts WHERE page_id=? ORDER BY created_at, id",
+            arrayOf(pageId.toString())
+        ).use { c ->
+            while (c.moveToNext()) out += TextBox(c.getLong(0), pageId, c.getFloat(1), c.getFloat(2), c.getFloat(3),
+                c.getString(4), c.getFloat(5), c.getInt(6), c.getLong(7))
+        }
+        return out
+    }
+
+    /** Adds or replaces (same id) text boxes. */
+    fun saveTexts(notebookId: Long, texts: Collection<TextBox>) {
+        if (texts.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (t in texts) db.insertWithOnConflict("texts", null, ContentValues().apply {
+                put("id", t.id); put("page_id", t.pageId); put("x", t.x); put("y", t.y); put("width", t.width)
+                put("text", t.text); put("size", t.size); put("color", t.color); put("created_at", t.createdAt)
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            touchNotebookIn(db, notebookId)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun deleteTexts(notebookId: Long, ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in ids) db.delete("texts", "id=?", arrayOf(id.toString()))
+            touchNotebookIn(db, notebookId)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     fun insertStrokes(notebookId: Long, strokes: Collection<Stroke>) {

@@ -23,7 +23,8 @@ object PageComposer {
      * Draws [page] onto [canvas], which must already be scaled from page units; [pxPerUnit] is
      * that scale in device pixels, used to render the PDF at the right resolution.
      */
-    fun draw(c: Context, canvas: Canvas, page: Page, strokes: List<Stroke>, pxPerUnit: Float) {
+    fun draw(c: Context, canvas: Canvas, page: Page, strokes: List<Stroke>, pxPerUnit: Float,
+             texts: List<com.onyxnotes.data.TextBox> = NotesDatabase.get(c).loadTexts(page.id)) {
         val rect = pdfRect(c, page)
         val bmp = if (rect != null) {
             val uuid = NotesDatabase.get(c).getDocument(page.docId!!)?.uuid
@@ -31,6 +32,6 @@ object PageComposer {
                 PdfStore.render(c, it, page.docPage, (rect.width() * pxPerUnit).roundToInt(), (rect.height() * pxPerUnit).roundToInt())
             }
         } else null
-        PageRenderer.drawPage(canvas, page.template, strokes, bmp, rect, page.width, page.height, page.style)
+        PageRenderer.drawPage(canvas, page.template, strokes, bmp, rect, page.width, page.height, page.style, texts)
     }
 }

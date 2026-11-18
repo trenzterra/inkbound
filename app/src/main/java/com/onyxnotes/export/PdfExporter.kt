@@ -101,7 +101,7 @@ object PdfExporter {
                 w.startSection(nb.title)
                 for (page in pages) {
                     try {
-                        w.addPage(page, db.loadStrokes(page.id))
+                        w.addPage(page, db.loadStrokes(page.id), db.loadTexts(page.id))
                     } catch (t: Throwable) {
                         throw ExportException(
                             "Export stopped at page ${done + 1} of $total" +
@@ -250,7 +250,7 @@ private class VectorPdfWriter(private val c: Context) : Closeable {
 
     fun startSection(title: String) { sections += Section(title) }
 
-    fun addPage(page: Page, strokes: List<Stroke>) {
+    fun addPage(page: Page, strokes: List<Stroke>, texts: List<com.onyxnotes.data.TextBox> = emptyList()) {
         val s = PdfExporter.PDF_WIDTH / page.width
         val hPt = page.height * s
         val p = PDPage(PDRectangle(PdfExporter.PDF_WIDTH, hPt))
@@ -281,6 +281,7 @@ private class VectorPdfWriter(private val c: Context) : Closeable {
             cs.saveGraphicsState()
             cs.transform(Matrix(s, 0f, 0f, -s, 0f, hPt))
             if (rect == null) drawTemplate(cs, page)
+            ink.drawTexts(out, cs, texts)
             for (st in strokes) drawStroke(cs, st)
             cs.restoreGraphicsState()
         }
@@ -405,6 +406,52 @@ private class VectorPdfWriter(private val c: Context) : Closeable {
 /** Writes templates and handwriting as PDF vector paths (page units; the caller sets the transform). */
 internal class PdfInkPainter {
     private val alphaStates = HashMap<Int, PDExtendedGraphicsState>()
+    private val fonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDFont>()
+
+    /**
+     * Typed text as real PDF text (selectable and searchable), with the same line breaks as on
+     * screen. Uses the device's own font, embedded (only the letters used); falls back to
+     * Helvetica if that can't be loaded.
+     */
+    fun drawTexts(doc: PDDocument, cs: PDPageContentStream, texts: List<com.onyxnotes.data.TextBox>) {
+        if (texts.isEmpty()) return
+        val font = fonts.getOrPut(doc) { loadFont(doc) }
+        alpha(cs, 0xFF)
+        for (t in texts) {
+            cs.setNonStrokingColor(Color.red(t.color) / 255f, Color.green(t.color) / 255f, Color.blue(t.color) / 255f)
+            for (line in com.onyxnotes.ink.TextRenderer.lines(t)) {
+                if (line.text.isBlank()) continue
+                cs.beginText()
+                cs.setFont(font, t.size)
+                // Our y axis points down; flip the letters back upright.
+                cs.setTextMatrix(Matrix(1f, 0f, 0f, -1f, line.x, line.baseline))
+                cs.showText(encodable(font, line.text))
+                cs.endText()
+            }
+        }
+    }
+
+    private fun loadFont(doc: PDDocument): com.tom_roush.pdfbox.pdmodel.font.PDFont {
+        for (path in listOf("/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf", "/system/fonts/DroidSans.ttf")) {
+            val f = java.io.File(path)
+            if (f.exists()) runCatching { return com.tom_roush.pdfbox.pdmodel.font.PDType0Font.load(doc, f) }
+        }
+        return com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA
+    }
+
+    /** [s] with any character the font can't show replaced by "?". */
+    private fun encodable(font: com.tom_roush.pdfbox.pdmodel.font.PDFont, s: String): String {
+        if (runCatching { font.encode(s) }.isSuccess) return s
+        val sb = StringBuilder()
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val ch = String(Character.toChars(cp))
+            sb.append(if (runCatching { font.encode(ch) }.isSuccess) ch else "?")
+            i += Character.charCount(cp)
+        }
+        return sb.toString()
+    }
 
 
     private fun color(cs: PDPageContentStream, argb: Int) =
