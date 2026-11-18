@@ -146,7 +146,7 @@ class BackupActivity : AppCompatActivity() {
                     acc.needsReconnect -> "Connected with older, narrower access. Connect again to choose any OneDrive folder (fixes “Item not found” upload errors)."
                     else -> buildString {
                         append("Connected. Every automatic backup is uploaded to ${acc.folderDescription} (newest ${AutoBackup.KEEP} kept)")
-                        append(if (AutoBackup.cloudPdfs(this@BackupActivity)) ", with each notebook as a PDF in its “PDFs” folder." else ".")
+                        append(if (AutoBackup.cloudPdfs(this@BackupActivity)) ", with each notebook as a PDF in “PDFs” and recordings in “Audio”." else ".")
                         append("\nLast upload: ${acc.lastUpload().takeIf { it > 0 }?.let { fmt.format(Date(it)) } ?: "not yet"}")
                         acc.lastError()?.let { append("\nLast problem: $it") }
                     }

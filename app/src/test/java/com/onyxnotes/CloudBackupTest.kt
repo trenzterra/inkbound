@@ -483,6 +483,30 @@ class CloudBackupTest {
         assertTrue("replaced copies removed", deleted.isNotEmpty())
     }
 
+    @Test fun recordingsAreUploadedOnceUnderAudio() {
+        val db = NotesDatabase.get(ctx)
+        val physics = db.createNotebook("Physics", PageTemplate.LINED)
+        val uuid = java.util.UUID.randomUUID().toString()
+        com.onyxnotes.audio.AudioFiles.fileFor(ctx, uuid).writeBytes(ByteArray(1000) { 1 })
+        val id = db.insertRecording(uuid, physics, null, "Lecture 1", 1_000, listOf(com.onyxnotes.audio.AudioSegment(1_000, -1, 0)))
+        val acc = oneDriveWithFolder()
+        val files = LinkedHashMap<String, String>(); val deleted = ArrayList<String>()
+        fakeOneDriveFiles(files, deleted)
+
+        com.onyxnotes.cloud.PdfSync.sync(ctx, acc)
+        assertFalse("still recording: not uploaded yet", files.keys.any { it.startsWith("Audio/") })
+        db.finishRecording(id, 9_000, listOf(com.onyxnotes.audio.AudioSegment(1_000, 10_000, 0)))
+        com.onyxnotes.cloud.PdfSync.sync(ctx, acc)
+        assertTrue(files.containsKey("Audio/Physics/Lecture 1.aac"))
+        requests.clear()
+        com.onyxnotes.cloud.PdfSync.sync(ctx, acc)
+        assertTrue("uploaded only once", requests.none { it.first.path!!.contains("Audio") })
+
+        db.deleteRecording(id)
+        com.onyxnotes.cloud.PdfSync.sync(ctx, acc)
+        assertFalse(files.containsKey("Audio/Physics/Lecture 1.aac"))
+    }
+
     @Test fun choosingAnotherFolderStartsFresh() {
         val acc = oneDriveWithFolder()
         acc.setUploadedStamp(42); acc.setPdfStamp(42)

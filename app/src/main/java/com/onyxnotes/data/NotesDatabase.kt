@@ -18,7 +18,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 5
+        const val DB_VERSION = 6
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
@@ -98,7 +98,25 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         )
 
         /** Tables in dependency order (parents first) — used by backups. */
-        val TABLES = listOf("documents", "doc_pages", "doc_links", "doc_outline", "notebooks", "pages", "strokes")
+        val TABLES = listOf("documents", "doc_pages", "doc_links", "doc_outline", "notebooks", "pages", "strokes", "recordings")
+
+        /** Audio recordings (files in files/audio/<uuid>.aac). */
+        private val RECORDING_SCHEMA = listOf(
+            """CREATE TABLE recordings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uuid TEXT NOT NULL UNIQUE,
+                notebook_id INTEGER NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+                page_uuid TEXT,
+                title TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                segments TEXT NOT NULL DEFAULT '[]',
+                finished INTEGER NOT NULL DEFAULT 0)""",
+            "CREATE INDEX idx_recordings_notebook ON recordings(notebook_id, started_at)",
+        )
+
+        /** Every table, for creating a fresh database (backups use this too). */
+        val FULL_SCHEMA get() = SCHEMA + RECORDING_SCHEMA
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -107,7 +125,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        SCHEMA.forEach(db::execSQL)
+        FULL_SCHEMA.forEach(db::execSQL)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -136,6 +154,10 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             db.execSQL("ALTER TABLE pages ADD COLUMN bg_spacing REAL NOT NULL DEFAULT 62")
             db.execSQL("ALTER TABLE pages ADD COLUMN bg_line_width REAL NOT NULL DEFAULT 1.5")
             db.execSQL("ALTER TABLE pages ADD COLUMN bg_shade INTEGER NOT NULL DEFAULT 184")
+        }
+        if (oldVersion < 6) {
+            // v6: audio recordings.
+            RECORDING_SCHEMA.forEach(db::execSQL)
         }
     }
 
@@ -316,6 +338,57 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     fun setNotebookTemplate(id: Long, template: PageTemplate) {
         writableDatabase.update("notebooks", ContentValues().apply { put("template", template.id) },
             "id=?", arrayOf(id.toString()))
+    }
+
+    // ---------------------------------------------------------------- audio recordings
+
+    private val recordingSelect = "SELECT id, uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished FROM recordings"
+
+    private fun readRecordings(where: String, args: Array<String>?): List<com.onyxnotes.audio.Recording> =
+        readableDatabase.rawQuery("$recordingSelect WHERE $where ORDER BY started_at", args).use { c ->
+            buildList {
+                while (c.moveToNext()) add(com.onyxnotes.audio.Recording(
+                    c.getLong(0), c.getString(1), c.getLong(2), if (c.isNull(3)) null else c.getString(3), c.getString(4),
+                    c.getLong(5), c.getLong(6), com.onyxnotes.audio.AudioTimeline.decode(c.getString(7)), c.getInt(8) != 0,
+                ))
+            }
+        }
+
+    fun insertRecording(uuid: String, notebookId: Long, pageUuid: String?, title: String, startedAt: Long,
+                        segments: List<com.onyxnotes.audio.AudioSegment>): Long {
+        val id = writableDatabase.insertOrThrow("recordings", null, ContentValues().apply {
+            put("uuid", uuid); put("notebook_id", notebookId); put("page_uuid", pageUuid); put("title", title)
+            put("started_at", startedAt); put("segments", com.onyxnotes.audio.AudioTimeline.encode(segments)); put("finished", 0)
+        })
+        touchNotebook(notebookId)
+        return id
+    }
+
+    /** Saves progress of a recording (pause / resume), or its final state when [finished]. */
+    fun updateRecording(id: Long, durationMs: Long, segments: List<com.onyxnotes.audio.AudioSegment>, finished: Boolean) {
+        writableDatabase.update("recordings", ContentValues().apply {
+            put("duration_ms", durationMs); put("segments", com.onyxnotes.audio.AudioTimeline.encode(segments)); put("finished", if (finished) 1 else 0)
+        }, "id=?", arrayOf(id.toString()))
+        if (finished) getRecording(id)?.let { touchNotebook(it.notebookId) }
+    }
+
+    fun finishRecording(id: Long, durationMs: Long, segments: List<com.onyxnotes.audio.AudioSegment>) = updateRecording(id, durationMs, segments, true)
+
+    fun getRecording(id: Long) = readRecordings("id=?", arrayOf(id.toString())).firstOrNull()
+    fun listRecordings(notebookId: Long) = readRecordings("notebook_id=?", arrayOf(notebookId.toString()))
+    fun unfinishedRecordings() = readRecordings("finished=0", null)
+    fun allRecordings() = readRecordings("1=1", null)
+    fun allRecordingUuids(): Set<String> = allRecordings().map { it.uuid }.toSet()
+
+    fun renameRecording(id: Long, title: String) {
+        writableDatabase.update("recordings", ContentValues().apply { put("title", title) }, "id=?", arrayOf(id.toString()))
+        getRecording(id)?.let { touchNotebook(it.notebookId) }
+    }
+
+    fun deleteRecording(id: Long) {
+        val nb = getRecording(id)?.notebookId
+        writableDatabase.delete("recordings", "id=?", arrayOf(id.toString()))
+        nb?.let { touchNotebook(it) }
     }
 
     /** Deletes the notebook, its pages and (via ON DELETE CASCADE) every sub-notebook below it. */

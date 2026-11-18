@@ -178,7 +178,7 @@ class NotebookActions(
                 .setMessage("This deletes $what. Earlier backups are not affected.")
                 .setPositiveButton("Delete") { _, _ ->
                     activity.lifecycleScope.launch {
-                        DbWriter.read { db.deleteNotebook(nb.id); PdfStore.deleteOrphans(activity) }
+                        DbWriter.read { db.deleteNotebook(nb.id); PdfStore.deleteOrphans(activity); com.onyxnotes.audio.AudioFiles.deleteOrphans(activity) }
                         onChanged()
                     }
                 }.setNegativeButton("Cancel", null).show()

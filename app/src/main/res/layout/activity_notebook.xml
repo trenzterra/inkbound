@@ -38,6 +38,21 @@
             android:textStyle="bold"
             tools:text="Physics › Optics" />
 
+        <TextView
+            android:id="@+id/recLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:background="@drawable/tool_bg_flat"
+            android:contentDescription="Recording: tap for pause or stop"
+            android:gravity="center"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:textColor="@color/ink"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            tools:text="● 12:03" />
+        <ImageView android:id="@+id/mic" style="@style/IconButton" android:src="@drawable/ic_mic" android:contentDescription="Record audio" />
         <ImageView android:id="@+id/linkBack" style="@style/IconButton" android:src="@drawable/ic_link_back" android:contentDescription="Back to where the link was" android:visibility="gone" />
         <ImageView android:id="@+id/toc" style="@style/IconButton" android:src="@drawable/ic_toc" android:contentDescription="PDF contents" android:visibility="gone" />
         <ImageView android:id="@+id/undo" style="@style/IconButton" android:src="@drawable/ic_undo" android:contentDescription="Undo" />
@@ -102,6 +117,40 @@
             <TextView android:id="@+id/selDelete" style="@style/BarButton" android:drawableStart="@drawable/ic_delete" android:text="Delete" />
         </LinearLayout>
     </HorizontalScrollView>
+
+    <!-- Audio player (replaces the row while a recording is open) -->
+    <LinearLayout
+        android:id="@+id/playerBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/paper"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="6dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="6dp"
+        android:visibility="gone">
+
+        <ImageView android:id="@+id/playerClose" style="@style/IconButton" android:src="@drawable/ic_close" android:contentDescription="Close player" />
+        <ImageView android:id="@+id/playerBack" style="@style/IconButton" android:src="@drawable/ic_replay" android:contentDescription="Back 15 seconds" />
+        <ImageView android:id="@+id/playerPlay" style="@style/IconButton" android:src="@drawable/ic_pause" android:contentDescription="Play or pause" />
+        <ImageView android:id="@+id/playerFwd" style="@style/IconButton" android:src="@drawable/ic_forward" android:contentDescription="Forward 15 seconds" />
+        <TextView
+            android:id="@+id/playerTime"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:textColor="@color/ink"
+            android:textSize="15sp"
+            tools:text="3:12 / 45:00" />
+        <SeekBar
+            android:id="@+id/playerSeek"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1" />
+        <ImageView android:id="@+id/playerList" style="@style/IconButton" android:layout_marginEnd="0dp" android:src="@drawable/ic_audio_list" android:contentDescription="Recordings" />
+    </LinearLayout>
     </FrameLayout>
 
     <!-- Pens & tools. This strip is moved into the left or right dock when the user chooses

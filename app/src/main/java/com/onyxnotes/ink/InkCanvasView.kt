@@ -303,6 +303,9 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun currentStrokes(): List<Stroke> = strokes.toList()
 
+    /** The topmost stroke at a point (page units), e.g. to play the audio from when it was written. */
+    fun strokeAt(pageX: Float, pageY: Float): Stroke? = Selection.hit(strokes, pageX, pageY, radius = 22f)
+
     private fun applyPenToInput() {
         input?.setPen(pen, color, max(1f, widthPage * scale))
     }

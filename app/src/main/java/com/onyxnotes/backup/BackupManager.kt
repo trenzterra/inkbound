@@ -3,6 +3,7 @@ package com.onyxnotes.backup
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.onyxnotes.audio.AudioFiles
 import com.onyxnotes.data.IdGen
 import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.export.PdfExporter
@@ -35,6 +36,7 @@ object BackupManager {
     private const val PDF_DIR = "PDFs/"
     private const val DB_ENTRY = "onyxnotes.db"
     private const val DOC_DIR = "documents/"
+    private const val AUDIO_DIR = "audio/"
     private const val MANIFEST_ENTRY = "manifest.json"
 
     fun suggestedFileName(prefix: String = "OnyxNotes-backup"): String {
@@ -75,6 +77,17 @@ object BackupManager {
                     docs.put(JSONObject().put("uuid", uuid).put("title", title).put("bytes", f.length()).put("sha256", sha))
                 }
                 manifest.put("documents", docs)
+                // Audio recordings, fingerprinted the same way.
+                val audio = org.json.JSONArray()
+                for ((uuid, title) in recordingList(snapshot)) {
+                    val f = AudioFiles.fileFor(context, uuid)
+                    if (!f.exists()) continue
+                    zip.putNextEntry(ZipEntry("$AUDIO_DIR$uuid.${AudioFiles.EXTENSION}"))
+                    val sha = f.inputStream().use { copyWithSha256(it, zip) }
+                    zip.closeEntry()
+                    audio.put(JSONObject().put("uuid", uuid).put("title", title).put("bytes", f.length()).put("sha256", sha))
+                }
+                manifest.put("audio", audio)
                 if (includePdfs) {
                     val problems = ArrayList<String>()
                     val n = PdfExporter.writeTreeInto(context, zip, PDF_DIR, onError = { nb, e ->
@@ -120,6 +133,13 @@ object BackupManager {
             else db.rawQuery("SELECT uuid, title FROM documents", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
         }
 
+    /** (uuid, title) of every audio recording in a backup database; empty for older backups. */
+    private fun recordingList(dbFile: File): List<Pair<String, String>> =
+        SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            if ("uuid" !in columns(db, "recordings")) emptyList()
+            else db.rawQuery("SELECT uuid, title FROM recordings", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+        }
+
     /** Copies [input] to [out] and returns the SHA-256 of the bytes copied (hex). */
     private fun copyWithSha256(input: InputStream, out: OutputStream): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
@@ -143,6 +163,8 @@ object BackupManager {
         val problems: List<String>,
         /** Bytes read from the backup file, i.e. its size. */
         val backupBytes: Long,
+        /** (title, size in bytes, fingerprint verified) for each audio recording found. */
+        val audio: List<Triple<String, Long, Boolean>> = emptyList(),
     ) {
         fun summary(): String = buildString {
             createdAt?.let { append("Backup made ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}\n") }
@@ -155,6 +177,10 @@ object BackupManager {
                     append("\nThe PDFs total ${mb(total)} but the whole backup is ${mb(backupBytes)}: the backup is a ZIP file, " +
                         "which compresses the parts of the PDFs that weren't already compressed. Nothing is left out.\n")
                 }
+            }
+            if (audio.isNotEmpty()) {
+                val verified = audio.all { it.third }
+                append("\nAudio recordings: ${audio.size} (${mb(audio.sumOf { it.second })})${if (verified) ", fingerprints match" else ""}\n")
             }
             if (problems.isEmpty()) append("\nEverything needed to restore is present and intact.")
             else { append("\nProblems:\n"); problems.forEach { append("✗ $it\n") } }
@@ -175,6 +201,7 @@ object BackupManager {
         try {
             var manifest: JSONObject? = null
             val found = HashMap<String, Pair<Long, String>>() // uuid → size, sha256
+            val foundAudio = HashMap<String, Pair<Long, String>>()
             var foundDb = false
             ZipInputStream(counting).use { zip ->
                 while (true) {
@@ -188,6 +215,14 @@ object BackupManager {
                                 val sink = CountingOutputStream()
                                 val sha = copyWithSha256(zip, sink)
                                 found[name.removeSuffix(".pdf")] = sink.count to sha
+                            }
+                        }
+                        e.name.startsWith(AUDIO_DIR) -> {
+                            val name = e.name.removePrefix(AUDIO_DIR)
+                            if (AudioFiles.UUID_AUDIO.matches(name)) {
+                                val sink = CountingOutputStream()
+                                val sha = copyWithSha256(zip, sink)
+                                foundAudio[name.substringBeforeLast('.')] = sink.count to sha
                             }
                         }
                     }
@@ -216,8 +251,21 @@ object BackupManager {
                     else -> pdfs += Triple(title, got.first, rec != null)
                 }
             }
+            val recordedAudio = HashMap<String, JSONObject>()
+            manifest?.optJSONArray("audio")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { recordedAudio[it.getString("uuid")] = it } }
+            val audio = ArrayList<Triple<String, Long, Boolean>>()
+            for ((uuid, title) in runCatching { recordingList(dbFile) }.getOrDefault(emptyList())) {
+                val got = foundAudio[uuid]
+                val rec = recordedAudio[uuid]
+                when {
+                    got == null -> problems += "The recording “$title” is missing from the backup."
+                    rec != null && (rec.getLong("bytes") != got.first || rec.getString("sha256") != got.second) ->
+                        problems += "The recording “$title” is damaged (it doesn't match its fingerprint)."
+                    else -> audio += Triple(title, got.first, rec != null)
+                }
+            }
             return CheckResult(problems.isEmpty(), manifest?.optLong("createdAt")?.takeIf { it > 0 },
-                counts.first, counts.second, counts.third, pdfs, problems, counting.count)
+                counts.first, counts.second, counts.third, pdfs, problems, counting.count, audio)
         } finally {
             work.deleteRecursively()
         }
@@ -244,7 +292,7 @@ object BackupManager {
         file.delete()
         val target = SQLiteDatabase.openOrCreateDatabase(file, null)
         try {
-            NotesDatabase.SCHEMA.forEach(target::execSQL)
+            NotesDatabase.FULL_SCHEMA.forEach(target::execSQL)
             target.version = NotesDatabase.DB_VERSION
             val src = NotesDatabase.get(context).readableDatabase
             src.beginTransactionNonExclusive()
@@ -310,6 +358,11 @@ object BackupManager {
                     if (PdfStore.UUID_PDF.matches(name)) {
                         shas[name.removeSuffix(".pdf")] = File(work, name).outputStream().use { copyWithSha256(zip, it) }
                     }
+                } else if (e.name.startsWith(AUDIO_DIR)) {
+                    val name = e.name.removePrefix(AUDIO_DIR)
+                    if (AudioFiles.UUID_AUDIO.matches(name)) {
+                        shas["audio:" + name.substringBeforeLast('.')] = File(work, name).outputStream().use { copyWithSha256(zip, it) }
+                    }
                 }
             }
         }
@@ -325,10 +378,20 @@ object BackupManager {
                 }
             }
         }
+        manifest?.optJSONArray("audio")?.let { list ->
+            for (i in 0 until list.length()) {
+                val d = list.getJSONObject(i)
+                val got = shas["audio:" + d.getString("uuid")]
+                if (got != null && got != d.getString("sha256")) {
+                    work.deleteRecursively()
+                    throw IllegalStateException("This backup is damaged: the recording “${d.optString("title")}” inside it doesn't match its fingerprint. Nothing was restored.")
+                }
+            }
+        }
         try {
             val backup = SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READONLY)
             try {
-                return mergeFrom(context, backup, work).also { PdfStore.deleteOrphans(context) }
+                return mergeFrom(context, backup, work).also { PdfStore.deleteOrphans(context); AudioFiles.deleteOrphans(context) }
             } finally {
                 backup.close()
             }
@@ -454,11 +517,33 @@ object BackupManager {
                     added++
                 }
             }
+            mergeRecordings(context, backup, db, files, localIdFor)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         return RestoreResult(added, updated, skipped)
+    }
+
+    /** Adds the backup's recordings that aren't on this device, attached to the restored notebooks. */
+    private fun mergeRecordings(context: Context, backup: SQLiteDatabase, db: SQLiteDatabase, files: File, localIdFor: Map<Long, Long>) {
+        if ("uuid" !in columns(backup, "recordings")) return // backup made before recordings existed
+        backup.rawQuery("SELECT uuid, notebook_id, page_uuid, title, started_at, duration_ms, segments, finished FROM recordings", null).use { c ->
+            while (c.moveToNext()) {
+                val uuid = c.getString(0)
+                val exists = db.rawQuery("SELECT 1 FROM recordings WHERE uuid=?", arrayOf(uuid)).use { it.moveToFirst() }
+                if (exists) continue
+                val notebook = localIdFor[c.getLong(1)] ?: continue
+                db.insertOrThrow("recordings", null, ContentValues().apply {
+                    put("uuid", uuid); put("notebook_id", notebook)
+                    if (c.isNull(2)) putNull("page_uuid") else put("page_uuid", c.getString(2))
+                    put("title", c.getString(3)); put("started_at", c.getLong(4)); put("duration_ms", c.getLong(5))
+                    put("segments", c.getString(6)); put("finished", c.getInt(7))
+                })
+                val src = File(files, "$uuid.${AudioFiles.EXTENSION}")
+                if (src.exists()) src.copyTo(AudioFiles.fileFor(context, uuid), overwrite = true)
+            }
+        }
     }
 
     private fun copyPages(

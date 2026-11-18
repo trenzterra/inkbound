@@ -1,6 +1,7 @@
 package com.onyxnotes.cloud
 
 import android.content.Context
+import com.onyxnotes.audio.AudioFiles
 import com.onyxnotes.data.Notebook
 import com.onyxnotes.data.NotesDatabase
 import com.onyxnotes.export.PdfExporter
@@ -9,11 +10,13 @@ import java.io.File
 
 /**
  * Keeps a readable PDF of every notebook in the cloud backup folder, under "PDFs/", arranged like
- * the library (sub-notebooks in folders). Only notebooks that changed since their last upload are
- * uploaded again; PDFs of notebooks you deleted or renamed are removed.
+ * the library (sub-notebooks in folders), and every finished audio recording under "Audio/" in the
+ * same arrangement. Only what changed since its last upload is uploaded again; files of notebooks
+ * or recordings you deleted or renamed are removed.
  */
 object PdfSync {
     const val FOLDER = "PDFs"
+    const val AUDIO_FOLDER = "Audio"
 
     private class Entry(val path: String, val id: String, val stamp: Long)
 
@@ -69,8 +72,30 @@ object PdfSync {
                 tmp.delete()
             }
         }
-        // Notebooks that no longer exist: remove their PDFs.
-        val current = wanted.map { it.first.uuid }.toSet()
+        // Audio recordings: Audio/<notebook path>/<title>.aac, uploaded once (they don't change).
+        val placeOf = wanted.associate { (nb, dir, name) -> nb.id to (listOf(AUDIO_FOLDER) + dir.drop(1) + name.removeSuffix(".pdf")) }
+        val used = HashSet<String>()
+        val recordings = NotesDatabase.get(c).allRecordings().filter { it.finished && placeOf.containsKey(it.notebookId) }
+        val audioTodo = recordings.mapNotNull { r ->
+            val dir = placeOf.getValue(r.notebookId)
+            val name = PdfExporter.uniqueName(dir.joinToString("/") + "/", PdfExporter.safeName(r.title), used) + "." + AudioFiles.EXTENSION
+            val e = state["a:" + r.uuid]
+            if (e != null && e.path == (dir + name).joinToString("/")) null else Triple(r, dir, name)
+        }
+        audioTodo.forEachIndexed { i, (r, dir, name) ->
+            val f = AudioFiles.fileFor(c, r.uuid)
+            if (!f.exists()) return@forEachIndexed
+            progress("Uploading recordings to ${acc.displayName}… ${i + 1} of ${audioTodo.size}: ${r.title}")
+            val id = acc.uploadFile(f, dir, name, AudioFiles.MIME)
+            val old = state["a:" + r.uuid]
+            if (old != null && old.id.isNotEmpty() && old.id != id) runCatching { acc.deleteRemote(old.id) }
+            state["a:" + r.uuid] = Entry((dir + name).joinToString("/"), id, r.durationMs)
+            save(acc, state)
+            uploaded++
+        }
+
+        // Notebooks and recordings that no longer exist: remove their files.
+        val current = wanted.map { it.first.uuid }.toSet() + recordings.map { "a:" + it.uuid }
         for (gone in state.keys - current) {
             state[gone]?.id?.let { runCatching { acc.deleteRemote(it) } }
             state.remove(gone)

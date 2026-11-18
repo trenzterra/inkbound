@@ -31,7 +31,13 @@ import com.onyxnotes.data.PenType
 import com.onyxnotes.data.Stroke
 import com.onyxnotes.databinding.ActivityNotebookBinding
 import com.onyxnotes.export.PdfExporter
+import com.onyxnotes.audio.AudioFiles
+import com.onyxnotes.audio.AudioPlayer
+import com.onyxnotes.audio.AudioTimeline
+import com.onyxnotes.audio.Recording
+import com.onyxnotes.audio.RecordingService
 import com.onyxnotes.ink.InkCanvasView
+import androidx.lifecycle.repeatOnLifecycle
 import com.onyxnotes.ink.InkClipboard
 import com.onyxnotes.ink.Selection
 import com.onyxnotes.pdf.PageComposer
@@ -67,6 +73,20 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private var pageIndex = 0
     private var eraser = false
     private var selecting = false
+
+    // Audio
+    private val player = AudioPlayer()
+    private var playerOpen = false
+    private var seeking = false
+    private var recordings: List<Recording> = emptyList()
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() { updateRecordingUi(); updatePlayerUi(); ticker.postDelayed(this, 1000) }
+    }
+    private val askMic = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res[android.Manifest.permission.RECORD_AUDIO] == true) startRecording()
+        else toast("OnyxNotes needs access to the microphone to record audio")
+    }
 
     private val undo = ArrayDeque<Action>()
     private val redo = ArrayDeque<Action>()
@@ -122,9 +142,12 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         super.onResume()
         if (::notebook.isInitialized) showTitle()
         b.canvas.setInputPaused(false)
+        ticker.post(tick)
+        refreshRecordings()
     }
 
     override fun onPause() {
+        ticker.removeCallbacks(tick)
         b.canvas.setInputPaused(true)
         super.onPause()
         if (::notebook.isInitialized) {
@@ -134,10 +157,12 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     override fun onStop() {
         super.onStop()
+        player.pause() // playback stops when you leave the notebook; recording carries on
         AutoBackup.backupSoon(this)
     }
 
     override fun onDestroy() {
+        player.release()
         b.canvas.release()
         super.onDestroy()
     }
@@ -146,6 +171,25 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun wireToolbar() {
         b.back.setOnClickListener { finish() }
+        b.mic.setOnClickListener { micClicked(it) }
+        b.recLabel.setOnClickListener { recordingMenu(it) }
+        b.playerClose.setOnClickListener { closePlayer() }
+        b.playerPlay.setOnClickListener { player.toggle(); updatePlayerUi() }
+        b.playerBack.setOnClickListener { player.skip(-15_000); updatePlayerUi() }
+        b.playerFwd.setOnClickListener { player.skip(15_000); updatePlayerUi() }
+        b.playerList.setOnClickListener { recordingsDialog() }
+        b.playerSeek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, fromUser: Boolean) {
+                if (fromUser) b.playerTime.text = "${RecordingService.formatTime(p * 1000L)} / ${RecordingService.formatTime(player.durationMs)}"
+            }
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar) { seeking = true }
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar) { seeking = false; player.seekTo(sb.progress * 1000L); updatePlayerUi() }
+        })
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                RecordingService.state.collect { updateRecordingUi(); refreshRecordings() }
+            }
+        }
         b.subNotebooks.setOnClickListener {
             // Came from this notebook's list → just go back to it; otherwise open it.
             if (intent.getBooleanExtra(EXTRA_FROM_CONTENTS, false)) finish()
@@ -184,8 +228,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         penButtons.forEach { (p, v) -> v.isSelected = p == pen && !eraser && !selecting }
         b.eraser.isSelected = eraser
         b.selectTool.isSelected = selecting
-        b.navRow.visibility = if (selecting) View.INVISIBLE else View.VISIBLE
-        b.selectionBar.visibility = if (selecting) View.VISIBLE else View.GONE
+        updateTopRow()
         b.canvas.setSelectTool(selecting)
         updateSelectionBar()
         val swatch = GradientDrawable().apply {
@@ -302,6 +345,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     /** Finger tap on the page: follow a PDF link if there is one under the finger. */
     override fun onTap(pageX: Float, pageY: Float): Boolean {
+        if (playAudioForWritingAt(pageX, pageY)) return true
         val rect = pdfRect ?: return false
         if (pdfLinks.isEmpty()) return false
         val nx = (pageX - rect.left) / rect.width()
@@ -914,6 +958,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             menu.add(0, 10, 0, "Go to page…")
             menu.add(0, 11, 0, "Toolbar position (top / side)…")
             menu.add(0, 12, 0, "Fit pages to screen")
+            menu.add(0, 13, 0, "Audio recordings…")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> addPage(pageIndex)
@@ -928,11 +973,192 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                     10 -> pagePicker()
                     11 -> toolbarDialog()
                     12 -> fitPagesToScreen()
+                    13 -> recordingsDialog()
                 }
                 true
             }
             setOnDismissListener { b.canvas.setInputPaused(false) }
             show()
+        }
+    }
+
+    /** One row at the top: navigation, or the selection bar, or the audio player. */
+    private fun updateTopRow() {
+        b.navRow.visibility = if (selecting || playerOpen) View.INVISIBLE else View.VISIBLE
+        b.selectionBar.visibility = if (selecting) View.VISIBLE else View.GONE
+        b.playerBar.visibility = if (playerOpen && !selecting) View.VISIBLE else View.GONE
+    }
+
+    // ------------------------------------------------------------------ audio recording
+
+    private fun micClicked(anchor: View) {
+        if (RecordingService.state.value.active) { recordingMenu(anchor); return }
+        val needed = buildList {
+            add(android.Manifest.permission.RECORD_AUDIO)
+            if (android.os.Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS) // for the Pause/Stop notification
+        }
+        val missing = needed.filter { androidx.core.content.ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (android.Manifest.permission.RECORD_AUDIO !in missing) startRecording()
+        if (missing.isNotEmpty()) askMic.launch(missing.toTypedArray())
+    }
+
+    private fun startRecording() {
+        if (RecordingService.state.value.active) return
+        RecordingService.start(this, notebook.id, pages.getOrNull(pageIndex)?.uuid)
+        toast("Recording. It keeps going in other apps and with the screen off; stop it here or from the notification.")
+    }
+
+    private fun recordingMenu(anchor: View) {
+        val st = RecordingService.state.value
+        if (!st.active) return
+        b.canvas.setInputPaused(true)
+        PopupMenu(this, anchor).apply {
+            if (st.notebookId != notebook.id) menu.add(0, 0, 0, "Recording for another notebook").isEnabled = false
+            menu.add(0, 1, 0, if (st.paused) "Resume recording" else "Pause recording")
+            menu.add(0, 2, 0, "Stop recording")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> if (st.paused) RecordingService.resume(this@NotebookActivity) else RecordingService.pause(this@NotebookActivity)
+                    2 -> { RecordingService.stop(this@NotebookActivity); toast("Recording saved. Tap your writing with a finger to hear that moment.") }
+                }
+                true
+            }
+            setOnDismissListener { b.canvas.setInputPaused(false) }
+            show()
+        }
+    }
+
+    private fun updateRecordingUi() {
+        val st = RecordingService.state.value
+        b.mic.isSelected = st.active
+        b.recLabel.visibility = if (st.active) View.VISIBLE else View.GONE
+        if (st.active) b.recLabel.text = (if (st.paused) "❚❚ " else "● ") + RecordingService.formatTime(st.elapsedMs())
+    }
+
+    private fun refreshRecordings() {
+        if (!::notebook.isInitialized) return
+        lifecycleScope.launch {
+            recordings = DbWriter.read {
+                AudioFiles.repairInterrupted(this@NotebookActivity, RecordingService.state.value.uuid)
+                db.listRecordings(notebook.id)
+            }
+        }
+    }
+
+    /**
+     * Finger tap on handwriting: play the recording from when it was written (a couple of seconds
+     * earlier, so you hear the lead-in).
+     */
+    private fun playAudioForWritingAt(pageX: Float, pageY: Float): Boolean {
+        if (recordings.isEmpty()) return false
+        val stroke = b.canvas.strokeAt(pageX, pageY) ?: return false
+        val live = RecordingService.state.value
+        val hit = recordings.lastOrNull { AudioTimeline.offsetAt(it.segments, stroke.createdAt) != null } ?: return false
+        if (!hit.finished || hit.uuid == live.uuid) {
+            toast("This was written during the recording that's still running. Stop it to play it back.")
+            return true
+        }
+        openPlayer(hit, (AudioTimeline.offsetAt(hit.segments, stroke.createdAt)!! - 2000).coerceAtLeast(0))
+        return true
+    }
+
+    private var hintShown = false
+
+    private fun openPlayer(rec: Recording, fromMs: Long) {
+        val file = AudioFiles.fileFor(this, rec.uuid)
+        if (!file.exists()) { toast("The audio file for this recording is missing"); return }
+        try {
+            player.play(rec, file, fromMs) { runOnUiThread { updatePlayerUi() } }
+        } catch (t: Throwable) {
+            toast("Couldn't play this recording: ${t.message}"); return
+        }
+        playerOpen = true
+        updateTopRow(); updatePlayerUi()
+        if (!hintShown) { hintShown = true; toast("Tip: tap any writing with your finger to hear what was said when you wrote it.") }
+    }
+
+    private fun closePlayer() {
+        player.release()
+        playerOpen = false
+        updateTopRow()
+    }
+
+    private fun updatePlayerUi() {
+        if (!playerOpen) return
+        val dur = player.durationMs
+        val pos = player.positionMs
+        if (!seeking) {
+            b.playerSeek.max = (dur / 1000).toInt().coerceAtLeast(1)
+            b.playerSeek.progress = (pos / 1000).toInt()
+            b.playerTime.text = "${RecordingService.formatTime(pos)} / ${RecordingService.formatTime(dur)}"
+        }
+        b.playerPlay.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+    }
+
+    /** This notebook's recordings: play, go to its page, rename, share, delete. */
+    private fun recordingsDialog() {
+        lifecycleScope.launch {
+            recordings = DbWriter.read { db.listRecordings(notebook.id) }
+            if (recordings.isEmpty()) {
+                show(AlertDialog.Builder(this@NotebookActivity).setTitle("Recordings")
+                    .setMessage("No recordings in this notebook yet. Tap the microphone at the top to record; anything you write meanwhile is linked to the audio.")
+                    .setPositiveButton("OK", null).create())
+                return@launch
+            }
+            val fmt = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+            val labels = recordings.map { r ->
+                val page = pages.indexOfFirst { it.uuid == r.pageUuid }.takeIf { it >= 0 }?.let { " · page ${it + 1}" } ?: ""
+                val state = if (r.finished) RecordingService.formatTime(r.durationMs) else "recording…"
+                "${r.title}\n${fmt.format(java.util.Date(r.startedAt))} · $state$page"
+            }.toTypedArray()
+            show(AlertDialog.Builder(this@NotebookActivity).setTitle("Recordings")
+                .setItems(labels) { _, w -> recordingActions(recordings[w]) }
+                .setNegativeButton("Close", null).create())
+        }
+    }
+
+    private fun recordingActions(r: Recording) {
+        val page = pages.indexOfFirst { it.uuid == r.pageUuid }
+        val actions = buildList {
+            if (r.finished) add("Play" to { openPlayer(r, 0) })
+            if (page >= 0) add("Go to page ${page + 1}" to { goTo(page) })
+            add("Rename…" to { renameRecording(r) })
+            if (r.finished) add("Share audio file…" to { shareRecording(r) })
+            add("Delete…" to { deleteRecording(r) })
+        }
+        show(AlertDialog.Builder(this).setTitle(r.title)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, w -> actions[w].second() }
+            .setNegativeButton("Close", null).create())
+    }
+
+    private fun renameRecording(r: Recording) {
+        val input = android.widget.EditText(this).apply { setText(r.title); selectAll(); setPadding(dp(20), dp(12), dp(20), dp(12)) }
+        show(AlertDialog.Builder(this).setTitle("Rename recording").setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val t = input.text.toString().trim().ifEmpty { r.title }
+                lifecycleScope.launch { DbWriter.read { db.renameRecording(r.id, t) }; refreshRecordings() }
+            }.setNegativeButton("Cancel", null).create())
+    }
+
+    private fun shareRecording(r: Recording) {
+        val file = AudioFiles.fileFor(this, r.uuid)
+        if (!file.exists()) { toast("The audio file is missing"); return }
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = AudioFiles.MIME
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TITLE, "${PdfExporter.safeName(r.title)}.aac")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, "Share recording"))
+    }
+
+    private fun deleteRecording(r: Recording) {
+        confirm("Delete “${r.title}”?", "The audio is removed. Your writing stays.") {
+            if (player.recording?.uuid == r.uuid) closePlayer()
+            lifecycleScope.launch {
+                DbWriter.read { db.deleteRecording(r.id); AudioFiles.fileFor(this@NotebookActivity, r.uuid).delete() }
+                refreshRecordings()
+            }
         }
     }
 
