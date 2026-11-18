@@ -225,7 +225,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private val releaseHeld = object : Runnable {
         override fun run() {
             val idle = android.os.SystemClock.uptimeMillis() - b.canvas.lastPenInputAt
-            if (idle >= PEN_IDLE_MS && !b.canvas.revealRecentInk()) b.canvas.releaseHeldUpdates()
+            if (idle >= PEN_IDLE_MS) b.canvas.releaseHeldUpdates()
             ticker.removeCallbacks(this)
             ticker.postDelayed(this, if (idle >= PEN_IDLE_MS) HELD_UPDATE_INTERVAL_MS else PEN_IDLE_MS - idle + 50)
         }
