@@ -35,6 +35,8 @@ class InkCanvasView @JvmOverloads constructor(
     interface Listener {
         fun onStrokeAdded(stroke: Stroke)
         fun onStrokesErased(strokes: List<Stroke>)
+        /** Area eraser: [removed] strokes were replaced by what's left of them, [added]. */
+        fun onStrokesSplit(removed: List<Stroke>, added: List<Stroke>) {}
         /** Finger swipe: +1 next page, -1 previous page. */
         fun onSwipe(direction: Int)
         /** Finger tap at a point in page units (used to follow PDF links). Return true if handled. */
@@ -409,7 +411,7 @@ class InkCanvasView @JvmOverloads constructor(
 
     override fun drawEraserFeedback(x: Float, y: Float) {
         if (!surfaceReady) return
-        val r = ERASER_RADIUS * scale
+        val r = eraserRadius * scale
         val dirty = Rect((x - r - 4).toInt(), (y - r - 4).toInt(), (x + r + 4).toInt(), (y + r + 4).toInt())
         val canvas = try { holder.lockCanvas(dirty) } catch (e: Exception) { null } ?: return
         try {
@@ -439,9 +441,15 @@ class InkCanvasView @JvmOverloads constructor(
         listener?.onStrokeAdded(stroke)
     }
 
+    /** Erase whole strokes (true) or only the parts the eraser touches (false). */
+    var eraseWholeStrokes = true
+    /** Eraser size (radius, page units). */
+    var eraserRadius = ERASER_RADIUS
+
     override fun onEraserPath(points: FloatArray) {
         if (pageId < 0 || points.isEmpty()) return
         val pagePts = toPage(points)
+        if (!eraseWholeStrokes) { eraseArea(pagePts); return }
         val hit = strokes.filter { intersects(it, pagePts) }
         if (hit.isEmpty()) {
             if (input?.isLowLatency != true) blit(null) // clear eraser cursor
@@ -451,6 +459,36 @@ class InkCanvasView @JvmOverloads constructor(
         rebuildContent()
         refreshSurface()
         listener?.onStrokesErased(hit)
+    }
+
+    private fun eraseArea(eraser: FloatArray) {
+        val removed = ArrayList<Stroke>()
+        val added = ArrayList<Stroke>()
+        for (s in strokes) {
+            val rest = Selection.eraseArea(s, eraser, eraserRadius) ?: continue
+            removed += s; added += rest
+        }
+        if (removed.isEmpty()) {
+            if (input?.isLowLatency != true) blit(null)
+            return
+        }
+        val gone = removed.map { it.id }.toSet()
+        strokes.removeAll { it.id in gone }
+        strokes.addAll(added)
+        strokes.sortWith(compareBy<Stroke>({ it.createdAt }, { it.id }))
+        selected.removeAll(gone)
+        rebuildContent()
+        refreshSurface()
+        listener?.onStrokesSplit(removed, added)
+    }
+
+    /** Undo/redo of an area erase: take out [remove] (by id) and put back [add]. */
+    fun swapStrokes(remove: Collection<Stroke>, add: List<Stroke>) {
+        val ids = remove.map { it.id }.toSet()
+        strokes.removeAll { it.id in ids }
+        strokes.addAll(add)
+        strokes.sortWith(compareBy<Stroke>({ it.createdAt }, { it.id }))
+        rebuildContent(); refreshSurface()
     }
 
     private fun toPage(points: FloatArray): FloatArray {
@@ -468,7 +506,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     private fun intersects(s: Stroke, eraser: FloatArray): Boolean {
-        val radius = ERASER_RADIUS + s.width / 2f
+        val radius = eraserRadius + s.width / 2f
         val b = s.bounds
         val pts = s.points
         var i = 0

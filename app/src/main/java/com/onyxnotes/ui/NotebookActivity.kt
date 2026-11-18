@@ -68,6 +68,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         class Erase(val strokes: List<Stroke>) : Action()
         /** Strokes changed in place (moved / recoloured). */
         class Replace(val before: List<Stroke>, val after: List<Stroke>) : Action()
+        /** Area erase: [removed] strokes became [added] (what was left of them). */
+        class Split(val removed: List<Stroke>, val added: List<Stroke>) : Action()
     }
 
     private lateinit var b: ActivityNotebookBinding
@@ -317,7 +319,11 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
                 if (pens.pen == pen && !eraser && !selecting) colorDialog() else { pens.pen = pen; eraser = false; selecting = false; applyPen() }
             }
         }
-        b.eraser.setOnClickListener { eraser = !eraser; selecting = false; applyPen() }
+        b.eraser.setOnClickListener {
+            // Tap once to pick the eraser; tap it again for its options.
+            if (eraser) eraserDialog() else { eraser = true; selecting = false; applyPen() }
+        }
+        b.eraser.setOnLongClickListener { eraserDialog(); true }
         b.selectTool.setOnClickListener { selecting = !selecting; eraser = false; applyPen() }
         b.selDone.setOnClickListener { selecting = false; applyPen() }
         b.selCopy.setOnClickListener { copySelection() }
@@ -363,6 +369,35 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         )
         b.canvas.setPen(pen, pens.color(pen), pens.width(pen))
         b.canvas.setEraserTool(eraser)
+        b.canvas.eraseWholeStrokes = pens.eraseWholeStrokes
+        b.canvas.eraserRadius = pens.eraserRadius
+        b.eraser.text = if (pens.eraseWholeStrokes) "Eraser" else "Erase area"
+    }
+
+    private fun eraserDialog() {
+        val modes = arrayOf("Erase whole strokes\nTouch a stroke to remove all of it", "Erase only where touched\nLike a real eraser: removes just the parts you rub out")
+        val view = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), 0) }
+        val modeGroup = android.widget.RadioGroup(this)
+        modes.forEachIndexed { i, m ->
+            modeGroup.addView(android.widget.RadioButton(this).apply { id = 100 + i; text = m; textSize = 16f; setPadding(dp(8), dp(10), dp(8), dp(10)) })
+        }
+        modeGroup.check(if (pens.eraseWholeStrokes) 100 else 101)
+        view.addView(modeGroup)
+        view.addView(android.widget.TextView(this).apply { text = "Size"; textSize = 15f; setPadding(dp(12), dp(14), dp(12), dp(4)) })
+        val sizeGroup = android.widget.RadioGroup(this).apply { orientation = android.widget.RadioGroup.HORIZONTAL }
+        PenSettings.ERASER_SIZES.forEachIndexed { i, _ ->
+            sizeGroup.addView(android.widget.RadioButton(this).apply { id = 200 + i; text = PenSettings.ERASER_SIZE_NAMES[i]; textSize = 15f; setPadding(dp(4), dp(10), dp(12), dp(10)) })
+        }
+        val cur = PenSettings.ERASER_SIZES.indices.minByOrNull { kotlin.math.abs(PenSettings.ERASER_SIZES[it] - pens.eraserRadius) } ?: 1
+        sizeGroup.check(200 + cur)
+        view.addView(android.widget.HorizontalScrollView(this).apply { addView(sizeGroup) })
+        show(AlertDialog.Builder(this).setTitle("Eraser").setView(view)
+            .setPositiveButton("OK") { _, _ ->
+                pens.eraseWholeStrokes = modeGroup.checkedRadioButtonId == 100
+                pens.eraserRadius = PenSettings.ERASER_SIZES[(sizeGroup.checkedRadioButtonId - 200).coerceIn(0, PenSettings.ERASER_SIZES.size - 1)]
+                eraser = true; selecting = false
+                applyPen()
+            }.setNegativeButton("Cancel", null).create())
     }
 
     /** "Physics › Mechanics" so you always know which sub-notebook you're writing in. */
@@ -583,6 +618,14 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         updateNav()
     }
 
+    override fun onStrokesSplit(removed: List<Stroke>, added: List<Stroke>) {
+        penActivity()
+        undo.addLast(Action.Split(removed, added)); redo.clear()
+        trimUndo()
+        DbWriter.write { db.deleteStrokes(notebook.id, removed.map { it.id }); db.insertStrokes(notebook.id, added) }
+        updateNav()
+    }
+
     private fun trimUndo() { while (undo.size > 200) undo.removeFirst() }
 
     private fun doUndo() {
@@ -599,6 +642,10 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             is Action.Replace -> {
                 b.canvas.replaceStrokes(a.before)
                 DbWriter.write { db.insertStrokes(notebook.id, a.before) }
+            }
+            is Action.Split -> {
+                b.canvas.swapStrokes(a.added, a.removed)
+                DbWriter.write { db.deleteStrokes(notebook.id, a.added.map { it.id }); db.insertStrokes(notebook.id, a.removed) }
             }
         }
         redo.addLast(a)
@@ -619,6 +666,10 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             is Action.Replace -> {
                 b.canvas.replaceStrokes(a.after)
                 DbWriter.write { db.insertStrokes(notebook.id, a.after) }
+            }
+            is Action.Split -> {
+                b.canvas.swapStrokes(a.removed, a.added)
+                DbWriter.write { db.deleteStrokes(notebook.id, a.removed.map { it.id }); db.insertStrokes(notebook.id, a.added) }
             }
         }
         undo.addLast(a)

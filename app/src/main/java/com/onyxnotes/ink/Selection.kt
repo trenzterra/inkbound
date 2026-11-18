@@ -42,10 +42,15 @@ object Selection {
     }
 
     fun extent(points: FloatArray): RectF {
-        val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+        // (RectF.union(x, y) only moves one side per call, which breaks for a single point.)
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
         var i = 0
-        while (i < points.size) { r.union(points[i], points[i + 1]); i += 3 }
-        return r
+        while (i + 1 < points.size) {
+            val x = points[i]; val y = points[i + 1]
+            if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y
+            i += 3
+        }
+        return RectF(l, t, r, b)
     }
 
     fun isTap(points: FloatArray): Boolean {
@@ -75,6 +80,64 @@ object Selection {
             }
             false
         }
+
+    /**
+     * Area eraser: what's left of [s] after erasing along [eraser] (x,y,pressure triples) with
+     * [radius]. Returns null if nothing of the stroke was touched; otherwise the remaining pieces
+     * (possibly none), each a new stroke with the same pen, colour, width and time (so writing
+     * stays linked to its audio).
+     */
+    fun eraseArea(s: Stroke, eraser: FloatArray, radius: Float): List<Stroke>? {
+        val r = radius + s.width / 2f
+        val box = extent(eraser).apply { inset(-r, -r) }
+        if (!RectF.intersects(box, s.bounds)) return null
+        // Fill in long gaps between points, so the eraser can cut between two far-apart points.
+        val pts = densify(s.points, (radius / 2f).coerceAtLeast(1f))
+        val n = pts.size / 3
+        val keep = BooleanArray(n) { i -> !touchedBy(eraser, pts[i * 3], pts[i * 3 + 1], r) }
+        if (keep.all { it }) return null
+        val pieces = ArrayList<Stroke>()
+        var i = 0
+        while (i < n) {
+            if (!keep[i]) { i++; continue }
+            var j = i
+            while (j < n && keep[j]) j++
+            if (j - i >= 2 || (s.pointCount == 1 && j - i == 1)) {
+                pieces += Stroke(IdGen.next(), s.pageId, s.pen, s.color, s.width, pts.copyOfRange(i * 3, j * 3), s.createdAt)
+            }
+            i = j
+        }
+        return pieces
+    }
+
+    private fun touchedBy(eraser: FloatArray, x: Float, y: Float, r: Float): Boolean {
+        val m = eraser.size / 3
+        if (m == 1) return hypot(x - eraser[0], y - eraser[1]) <= r
+        for (k in 0 until m - 1) {
+            if (distToSegment(x, y, eraser[k * 3], eraser[k * 3 + 1], eraser[k * 3 + 3], eraser[k * 3 + 4]) <= r) return true
+        }
+        return false
+    }
+
+    /** Adds interpolated points so that no two neighbours are more than [step] apart. */
+    fun densify(points: FloatArray, step: Float): FloatArray {
+        val n = points.size / 3
+        if (n < 2) return points
+        val out = ArrayList<Float>(points.size)
+        for (i in 0 until n) {
+            if (i > 0) {
+                val ax = points[i * 3 - 3]; val ay = points[i * 3 - 2]; val ap = points[i * 3 - 1]
+                val bx = points[i * 3]; val by = points[i * 3 + 1]; val bp = points[i * 3 + 2]
+                val parts = (hypot(bx - ax, by - ay) / step).toInt()
+                for (k in 1 until parts) {
+                    val t = k.toFloat() / parts
+                    out += ax + (bx - ax) * t; out += ay + (by - ay) * t; out += ap + (bp - ap) * t
+                }
+            }
+            out += points[i * 3]; out += points[i * 3 + 1]; out += points[i * 3 + 2]
+        }
+        return out.toFloatArray()
+    }
 
     /** Distance from (x, y) to the nearest part of [s]'s line. */
     fun distance(s: Stroke, x: Float, y: Float): Float {

@@ -101,7 +101,7 @@ class OnyxInkInput(
             opened = true
             helper.enableSideBtnErase(true)
             applyPen()
-            helper.setRawDrawingEnabled(!paused)
+            enableRaw(!paused)
         } catch (t: Throwable) {
             Log.e(TAG, "openRawDrawing failed", t)
         }
@@ -146,7 +146,16 @@ class OnyxInkInput(
 
     override fun setPaused(paused: Boolean) {
         this.paused = paused
-        if (opened) helper.setRawDrawingEnabled(!paused)
+        if (opened) enableRaw(!paused)
+    }
+
+    /**
+     * Switches raw drawing on or off. Switching it on resets the SDK's drawing settings (with
+     * the eraser that brought back black "ink" while erasing), so they're applied again.
+     */
+    private fun enableRaw(on: Boolean) {
+        helper.setRawDrawingEnabled(on)
+        if (on) applyPen()
     }
 
     override fun redrawSurface(redraw: () -> Unit) {
@@ -155,14 +164,14 @@ class OnyxInkInput(
         // (after undo, erase, page turn…) is what the e-ink panel shows.
         helper.setRawDrawingEnabled(false)
         redraw()
-        helper.setRawDrawingEnabled(true)
+        enableRaw(true)
     }
 
     override fun releaseHeldUpdates() {
         if (!opened || paused) return
         // Stepping out of raw-drawing mode for a moment lets the e-ink controller show the
         // toolbar and other views' pending updates; the page itself is already on our surface.
-        runCatching { helper.setRawDrawingEnabled(false); helper.setRawDrawingEnabled(true) }
+        runCatching { helper.setRawDrawingEnabled(false); enableRaw(true) }
     }
 
     override fun fullScreenRefresh() {

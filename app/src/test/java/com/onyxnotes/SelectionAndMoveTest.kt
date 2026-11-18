@@ -59,6 +59,27 @@ class SelectionAndMoveTest {
         assertEquals(listOf(inArm.id), Selection.lasso(listOf(inNotch, inArm), l).map { it.id })
     }
 
+    @Test fun areaEraserRemovesOnlyWhatItTouches() {
+        // A horizontal line from x=100 to 500 with points only at its ends.
+        val s = com.onyxnotes.data.Stroke(1, 1, com.onyxnotes.data.PenType.BALLPOINT, 0, 3f,
+            floatArrayOf(100f, 100f, 0.5f, 500f, 100f, 0.5f), createdAt = 1234)
+        // Rub out the middle with a vertical swipe at x=300.
+        val pieces = Selection.eraseArea(s, floatArrayOf(300f, 50f, 1f, 300f, 150f, 1f), 14f)!!
+        assertEquals(2, pieces.size)
+        fun xs(st: com.onyxnotes.data.Stroke) = (0 until st.pointCount).map { st.points[it * 3] }
+        val left = pieces.minBy { xs(it).min() }; val right = pieces.maxBy { xs(it).min() }
+        assertEquals(100f, xs(left).min(), 0.01f); assertTrue(xs(left).max() < 300f - 14f)
+        assertEquals(500f, xs(right).max(), 0.01f); assertTrue(xs(right).min() > 300f + 14f)
+        assertTrue("pieces keep pen, width and time", pieces.all { it.createdAt == 1234L && it.width == 3f && it.id != s.id })
+        // Missing it leaves the stroke alone; covering it all leaves nothing.
+        assertEquals(null, Selection.eraseArea(s, floatArrayOf(300f, 300f, 1f, 300f, 400f, 1f), 14f))
+        assertTrue(Selection.eraseArea(s, floatArrayOf(90f, 100f, 1f, 510f, 100f, 1f), 14f)!!.isEmpty())
+        // Erasing the end trims it.
+        val trimmed = Selection.eraseArea(s, floatArrayOf(500f, 100f, 1f), 30f)!!.single()
+        assertTrue((0 until trimmed.pointCount).maxOf { trimmed.points[it * 3] } < 500f - 25f)
+        assertEquals(41, Selection.densify(floatArrayOf(0f, 0f, 0f, 400f, 0f, 1f), 10f).size / 3)
+    }
+
     @Test fun fingerTapsFindTheNearestStrokeWithinReach() {
         val a = line(100f, 300f, 100f)
         val b = line(100f, 300f, 160f)

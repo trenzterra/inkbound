@@ -18,6 +18,16 @@ class PenSettings(context: Context) {
     fun width(pen: PenType): Float = p.getFloat("width_${pen.id}", pen.defaultWidth)
     fun setWidth(pen: PenType, w: Float) = p.edit().putFloat("width_${pen.id}", w).apply()
 
+    /** Eraser: whole strokes (true) or only what it touches (false). */
+    var eraseWholeStrokes: Boolean
+        get() = p.getBoolean("erase_whole", true)
+        set(v) { p.edit().putBoolean("erase_whole", v).apply() }
+
+    /** Eraser size: radius in page units. */
+    var eraserRadius: Float
+        get() = p.getFloat("eraser_radius", 14f)
+        set(v) { p.edit().putFloat("eraser_radius", v).apply() }
+
     private fun defaultColor(pen: PenType) =
         if (pen == PenType.MARKER) Color.rgb(0xFF, 0xD6, 0x00) else Color.BLACK
 
@@ -35,6 +45,9 @@ class PenSettings(context: Context) {
             "Indigo", "Purple", "Pink", "Brown", "Light cyan", "Light green",
         )
         /** Width presets in page units (1 unit ≈ 1 Air 4C pixel). */
+        /** Eraser sizes (radius, page units) and their names. */
+        val ERASER_SIZES = floatArrayOf(6f, 14f, 28f, 50f)
+        val ERASER_SIZE_NAMES = arrayOf("Fine", "Medium", "Large", "Extra large")
         val WIDTHS = floatArrayOf(1.5f, 2.5f, 3.5f, 5f, 7f, 10f, 14f, 20f, 28f, 40f)
     }
 }
