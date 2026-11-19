@@ -308,8 +308,25 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun setInputPaused(paused: Boolean) {
         this.paused = paused
-        input?.setPaused(paused || uiHold)
+        applyPause()
     }
+
+    private var pausedNow = false
+
+    /**
+     * Pauses or resumes the pen layer. Pausing drops the fast ink from the screen, so the page is
+     * repainted from our copy straight away: otherwise strokes the e-ink panel hadn't taken from
+     * our copy yet would vanish until the next full refresh.
+     */
+    private fun applyPause() {
+        val p = paused || uiHold
+        input?.setPaused(p)
+        if (p && !pausedNow && !inkDirty.isEmpty) { blit(Rect(inkDirty)); inkDirty.setEmpty() }
+        pausedNow = p
+    }
+
+    /** Where new ink was painted into our copy while the fast ink was showing it. */
+    private val inkDirty = Rect()
 
     private var uiHold = false
 
@@ -319,8 +336,16 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun markPenInput() { lastPenInputAt = android.os.SystemClock.uptimeMillis() }
 
-    /** See [InkInput.releaseHeldUpdates]. */
-    fun releaseHeldUpdates() = input?.releaseHeldUpdates()
+    /**
+     * Lets held-back screen updates (toolbars…) through. If ink was added since the page was
+     * last repainted, the page is repainted from our copy at the same time, so no stroke
+     * disappears when the fast ink is dropped.
+     */
+    fun releaseHeldUpdates() {
+        val inp = input ?: return
+        if (!inkDirty.isEmpty) { val r = Rect(inkDirty); inkDirty.setEmpty(); inp.redrawSurface { blit(r) } }
+        else inp.releaseHeldUpdates()
+    }
 
     /**
      * While a toolbar is being touched, the pen layer steps aside: on Boox, low-latency pen mode
@@ -329,7 +354,7 @@ class InkCanvasView @JvmOverloads constructor(
     fun holdInputForUi(hold: Boolean) {
         if (uiHold == hold) return
         uiHold = hold
-        input?.setPaused(paused || uiHold)
+        applyPause()
     }
 
     /** Re-add strokes (undo of erase / redo of draw). */
@@ -397,6 +422,7 @@ class InkCanvasView @JvmOverloads constructor(
 
     /** Full repaint that is guaranteed to become visible (leaves raw-drawing mode briefly). */
     private fun refreshSurface() {
+        inkDirty.setEmpty()
         val inp = input
         if (inp == null) blit(null) else inp.redrawSurface { blit(null) }
     }
@@ -459,7 +485,9 @@ class InkCanvasView @JvmOverloads constructor(
         if (input?.isLowLatency == true) {
             // Fast ink is already on screen; paint our copy into the bitmap and surface region.
             drawStrokeToContent(stroke)
-            blit(viewRectOf(stroke))
+            val r = viewRectOf(stroke)
+            blit(r)
+            inkDirty.union(r)
         } else {
             // Generic path drew approximate live segments; re-render the stroke properly.
             rebuildContent()
