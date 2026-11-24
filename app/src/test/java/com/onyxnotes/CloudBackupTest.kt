@@ -558,5 +558,16 @@ class CloudBackupTest {
         assertEquals("No changes since the last backup", runBlocking { AutoBackup.runBackup(ctx) }.getOrThrow())
         assertEquals(1, uploaded.size)
         assertEquals(1, pdfs.size)
+
+        // Leaving a notebook after editing: a backup on the device only, no upload…
+        NotesDatabase.get(ctx).createNotebook("Later", PageTemplate.LINED)
+        val local = runBlocking { AutoBackup.runBackup(ctx, cloud = false) }
+        assertEquals("Backed up to the app's storage", local.getOrThrow())
+        assertEquals(1, uploaded.size)
+        // …and the next scheduled backup uploads that same backup (it doesn't make another).
+        val scheduled = runBlocking { AutoBackup.runBackup(ctx) }.getOrThrow()
+        assertFalse(scheduled, scheduled.contains("app's storage"))
+        assertTrue(scheduled, scheduled.contains(acc.displayName))
+        assertEquals(2, uploaded.size)
     }
 }

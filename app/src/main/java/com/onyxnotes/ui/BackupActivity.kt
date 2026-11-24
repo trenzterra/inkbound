@@ -342,8 +342,8 @@ class BackupActivity : AppCompatActivity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun intervalDialog() {
-        val hours = intArrayOf(6, 12, 24, 48, 168)
-        val labels = arrayOf("Every 6 hours", "Every 12 hours", "Daily", "Every 2 days", "Weekly")
+        val hours = intArrayOf(3, 6, 12, 24, 48, 168)
+        val labels = arrayOf("Every 3 hours", "Every 6 hours", "Every 12 hours", "Daily", "Every 2 days", "Weekly")
         AlertDialog.Builder(this).setTitle("Automatic backup")
             .setSingleChoiceItems(labels, hours.indexOf(AutoBackup.intervalHours(this))) { d, w ->
                 AutoBackup.setEnabled(this, true, hours[w]); b.autoEnabled.isChecked = true

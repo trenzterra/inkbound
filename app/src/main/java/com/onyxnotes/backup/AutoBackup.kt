@@ -95,10 +95,15 @@ object AutoBackup {
         wm.enqueueUniquePeriodicWork(PERIODIC_WORK, ExistingPeriodicWorkPolicy.UPDATE, req)
     }
 
-    /** Called when the user leaves a notebook: back up a couple of minutes later (debounced). */
+    /**
+     * Called when the user leaves a notebook (or a recording or transcription finishes): a
+     * backup on the device a couple of minutes later (debounced). Cloud uploads wait for the
+     * scheduled backup (every few hours or daily, as chosen) or "Back up now".
+     */
     fun backupSoon(c: Context) {
         if (!isEnabled(c)) return
-        val req = OneTimeWorkRequestBuilder<BackupWorker>().setInitialDelay(2, TimeUnit.MINUTES).build()
+        val req = OneTimeWorkRequestBuilder<BackupWorker>().setInitialDelay(2, TimeUnit.MINUTES)
+            .setInputData(androidx.work.workDataOf(BackupWorker.KEY_CLOUD to false)).build()
         WorkManager.getInstance(c).enqueueUniqueWork(DEBOUNCED_WORK, ExistingWorkPolicy.REPLACE, req)
     }
 
@@ -109,10 +114,11 @@ object AutoBackup {
      * If the chosen folder can't be written (e.g. the SD card was removed), the backup goes to the
      * app's own storage instead and the problem is reported.
      */
-    suspend fun runBackup(c: Context, force: Boolean = false, progress: (String) -> Unit = {}): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun runBackup(c: Context, force: Boolean = false, progress: (String) -> Unit = {}, cloud: Boolean = true): Result<String> = withContext(Dispatchers.IO) {
         val p = prefs(c)
         val stamp = dataStamp(c)
-        val accounts = CloudSetup.accounts(c).filter { it.isConnected }
+        // Device-only runs (after leaving a notebook) don't upload; the next scheduled run does.
+        val accounts = if (cloud) CloudSetup.accounts(c).filter { it.isConnected } else emptyList()
         val unchanged = !force && stamp == p.getLong(KEY_LAST_DATA_STAMP, -1L)
         val pdfs = cloudPdfs(c)
         val pendingUploads = accounts.filter { it.uploadedStamp() != stamp || (pdfs && it.pdfStamp() != stamp) }
@@ -217,8 +223,10 @@ object AutoBackup {
 }
 
 class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    companion object { const val KEY_CLOUD = "cloud" }
+
     override suspend fun doWork(): Result {
-        val r = AutoBackup.runBackup(applicationContext)
+        val r = AutoBackup.runBackup(applicationContext, cloud = inputData.getBoolean(KEY_CLOUD, true))
         return if (r.isSuccess) Result.success() else if (runAttemptCount < 3) Result.retry() else Result.failure()
     }
 }
