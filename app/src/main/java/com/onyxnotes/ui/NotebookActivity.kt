@@ -97,7 +97,12 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private var recordings: List<Recording> = emptyList()
     private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
     private val tick = object : Runnable {
-        override fun run() { updateRecordingUi(); updatePlayerUi(); ticker.postDelayed(this, 1000) }
+        override fun run() {
+            updateRecordingUi(); updatePlayerUi()
+            // The timer and player change every second: make sure the e-ink panel shows it.
+            if (RecordingService.state.value.active || playerOpen) b.canvas.refreshRegionOf(b.navRow.parent as View, fast = true)
+            ticker.postDelayed(this, 1000)
+        }
     }
     private val askMic = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res[android.Manifest.permission.RECORD_AUDIO] == true) startRecording()
@@ -223,8 +228,22 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         if (ev.actionMasked == android.view.MotionEvent.ACTION_UP || ev.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
             ticker.removeCallbacks(releaseUiHold)
             ticker.postDelayed(releaseUiHold, 350) // let the button's screen update finish first
+            if (!canvasRect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                ticker.removeCallbacks(refreshToolbars)
+                ticker.postDelayed(refreshToolbars, 150)
+            }
         }
         return handled
+    }
+
+    /**
+     * Asks the e-ink panel to redraw the toolbars. The Boox pen mode can hold back their screen
+     * updates; this is a direct request to the panel and doesn't touch the pen layer.
+     */
+    private val refreshToolbars = Runnable {
+        for (v in listOf(b.navRow.parent as View, b.topDock, b.leftDock, b.rightDock)) {
+            if (v.visibility == View.VISIBLE && v.isShown) b.canvas.refreshRegionOf(v)
+        }
     }
 
     /** Pen input just happened. */
@@ -232,7 +251,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     override fun onPause() {
         ticker.removeCallbacks(tick)
-        ticker.removeCallbacks(releaseUiHold)
+        ticker.removeCallbacks(releaseUiHold); ticker.removeCallbacks(refreshToolbars)
         b.canvas.holdInputForUi(false)
         b.canvas.setInputPaused(true)
         super.onPause()

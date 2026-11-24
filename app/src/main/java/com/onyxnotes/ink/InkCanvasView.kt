@@ -13,6 +13,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import com.onyxnotes.data.BackgroundStyle
 import com.onyxnotes.data.IdGen
 import com.onyxnotes.data.PageGeometry
@@ -537,6 +538,81 @@ class InkCanvasView @JvmOverloads constructor(
         refreshSurface()
         listener?.onStrokesErased(hit)
     }
+
+    // ------------------------------------------------------------------ live erasing
+
+    /** Strokes on the page when the current eraser gesture began (id → stroke). */
+    private var eraseStart: Map<Long, Stroke>? = null
+
+    override fun onEraserMove(points: FloatArray, done: Boolean) {
+        if (pageId < 0) return
+        val start = eraseStart ?: strokes.associateBy { it.id }.also { eraseStart = it }
+        val pts = toPage(points)
+        val dirty = RectF()
+        if (eraseWholeStrokes) {
+            val hit = strokes.filter { intersects(it, pts) }
+            if (hit.isNotEmpty()) {
+                val ids = hit.map { it.id }.toSet()
+                strokes.removeAll { it.id in ids }
+                selected.removeAll(ids)
+                hit.forEach { dirty.union(it.bounds) }
+            }
+        } else {
+            val removed = ArrayList<Stroke>(); val added = ArrayList<Stroke>()
+            for (s in strokes) {
+                val rest = Selection.eraseArea(s, pts, eraserRadius) ?: continue
+                removed += s; added += rest
+            }
+            if (removed.isNotEmpty()) {
+                val ids = removed.map { it.id }.toSet()
+                strokes.removeAll { it.id in ids }
+                selected.removeAll(ids)
+                strokes.addAll(added)
+                strokes.sortWith(compareBy<Stroke>({ it.createdAt }, { it.id }))
+                removed.forEach { dirty.union(it.bounds) }
+            }
+        }
+        if (!dirty.isEmpty) { redrawRegion(dirty); eraseDirty.union(dirty) }
+        if (!done) return
+        // Show the erased area once more in full quality (live updates were fast black-and-white).
+        if (!eraseDirty.isEmpty) redrawRegion(eraseDirty)
+        eraseDirty.setEmpty()
+        // The whole gesture as one change (for undo and saving).
+        eraseStart = null
+        val now = strokes.map { it.id }.toSet()
+        val gone = start.values.filter { it.id !in now }
+        val new = strokes.filter { it.id !in start }
+        when {
+            gone.isEmpty() -> Unit
+            new.isEmpty() -> listener?.onStrokesErased(gone)
+            else -> listener?.onStrokesSplit(gone, new)
+        }
+    }
+
+    /** Re-renders just [pageArea] (page units) of our copy of the page and shows it. */
+    private fun redrawRegion(pageArea: RectF) {
+        val bmp = content ?: return
+        val area = RectF(pageArea).apply { inset(-4f, -4f) }
+        val vr = RectF(area); pageToView.mapRect(vr)
+        val r = Rect(); vr.roundOut(r); r.inset(-2, -2)
+        if (!r.intersect(0, 0, bmp.width, bmp.height)) return
+        val c = Canvas(bmp)
+        c.save()
+        c.clipRect(r)
+        c.drawColor(marginColor)
+        c.concat(pageToView)
+        c.clipRect(0f, 0f, pageW, pageH)
+        PageRenderer.drawPage(c, template, strokes.filter { RectF.intersects(it.bounds, area) }, pdfBitmap, pdfRect, pageW, pageH, bgStyle, texts)
+        if (selected.isNotEmpty()) drawSelection(c)
+        c.restore()
+        blit(r)
+    }
+
+    /** See [InkInput.refreshRegionOf]. */
+    fun refreshRegionOf(v: View, fast: Boolean = false) = input?.refreshRegionOf(v, fast)
+
+    /** Everything the current eraser gesture changed (page units). */
+    private val eraseDirty = RectF()
 
     private fun eraseArea(eraser: FloatArray) {
         val removed = ArrayList<Stroke>()

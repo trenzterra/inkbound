@@ -133,13 +133,59 @@ class OnyxInkInput(
             helper.setStrokeWidth(widthPx)
             helper.setStrokeColor(color or 0xFF000000.toInt())
         }
-        // With the eraser tool active, keep capturing the pen but don't paint fast ink.
-        helper.setRawDrawingRenderEnabled(!eraserTool)
+        helper.setRawDrawingRenderEnabled(true)
     }
 
+    /**
+     * The eraser tool doesn't use raw drawing: the pen's ordinary touch events are handled
+     * directly (see [onTouchEvent]), so erased ink disappears from the page as the pen moves
+     * instead of only after lifting it. (The pen's side button still erases through raw input.)
+     */
     override fun setEraserTool(enabled: Boolean) {
+        if (eraserTool == enabled) return
         eraserTool = enabled
-        if (opened) helper.setRawDrawingRenderEnabled(!enabled)
+        if (opened) enableRaw(!paused)
+    }
+
+    private var erasing = false
+    private val eraserPts = ArrayList<Float>()
+    private var lastX = 0f
+    private var lastY = 0f
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (!eraserTool || paused || !opened) return false
+        val tool = event.getToolType(0)
+        if (tool != android.view.MotionEvent.TOOL_TYPE_STYLUS && tool != android.view.MotionEvent.TOOL_TYPE_ERASER) return false
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                if (!area.contains(event.x.toInt(), event.y.toInt())) return false
+                erasing = true; penDown = true
+                fastUpdates(true)
+                eraserPts.clear(); lastX = event.x; lastY = event.y
+                listener.onEraserMove(floatArrayOf(event.x, event.y, 1f), false)
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (!erasing) return false
+                eraserPts.clear(); eraserPts += lastX; eraserPts += lastY; eraserPts += 1f
+                for (h in 0 until event.historySize) { eraserPts += event.getHistoricalX(h); eraserPts += event.getHistoricalY(h); eraserPts += 1f }
+                eraserPts += event.x; eraserPts += event.y; eraserPts += 1f
+                lastX = event.x; lastY = event.y
+                listener.onEraserMove(eraserPts.toFloatArray(), false)
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                if (!erasing) return false
+                erasing = false; penDown = false
+                fastUpdates(false) // the final redraw is in full quality (colours)
+                listener.onEraserMove(floatArrayOf(lastX, lastY, 1f, event.x, event.y, 1f), true)
+            }
+            else -> return erasing
+        }
+        return true
+    }
+
+    /** Fast (black-and-white) e-ink updates while erasing, so the page keeps up with the pen. */
+    private fun fastUpdates(on: Boolean) = runCatching {
+        if (on) EpdController.setViewDefaultUpdateMode(view, UpdateMode.DU) else EpdController.resetViewUpdateMode(view)
     }
 
     override fun setSelectTool(enabled: Boolean) {
@@ -157,8 +203,9 @@ class OnyxInkInput(
      * the eraser that brought back black "ink" while erasing), so they're applied again.
      */
     private fun enableRaw(on: Boolean) {
-        helper.setRawDrawingEnabled(on)
-        if (on) applyPen()
+        val really = on && !eraserTool
+        helper.setRawDrawingEnabled(really)
+        if (really) applyPen()
     }
 
     override fun redrawSurface(redraw: () -> Unit) {
@@ -175,6 +222,10 @@ class OnyxInkInput(
         // Stepping out of raw-drawing mode for a moment lets the e-ink controller show the
         // toolbar and other views' pending updates; the page itself is already on our surface.
         runCatching { helper.setRawDrawingEnabled(false); enableRaw(true) }
+    }
+
+    override fun refreshRegionOf(v: android.view.View, fast: Boolean) {
+        runCatching { EpdController.refreshScreen(v, if (fast) UpdateMode.DU else UpdateMode.GU) }
     }
 
     override fun fullScreenRefresh() {

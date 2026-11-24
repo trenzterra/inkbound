@@ -16,6 +16,13 @@ interface InkInputListener {
 
     /** A gesture made with the selection tool (a lasso, a tap, or a drag of the selection). */
     fun onSelectPath(points: FloatArray) {}
+
+    /**
+     * Live erasing (eraser tool on Boox): new eraser points as the pen moves (x,y,pressure
+     * triples in view pixels, starting with the previous batch's last point), and [done] when the
+     * pen lifts.
+     */
+    fun onEraserMove(points: FloatArray, done: Boolean) {}
 }
 
 /**
@@ -54,6 +61,9 @@ interface InkInput {
 
     /** Lets screen updates of the rest of the UI through (Boox pen mode can hold them back). */
     fun releaseHeldUpdates() {}
+
+    /** Asks the e-ink panel to redraw [v] now (Boox pen mode can hold back its updates). */
+    fun refreshRegionOf(v: android.view.View, fast: Boolean = false) {}
 
     /** True while the pen is touching the page (mid-stroke). */
     val isPenDown: Boolean get() = false
