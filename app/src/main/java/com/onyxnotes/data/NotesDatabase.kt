@@ -18,7 +18,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 9
+        const val DB_VERSION = 10
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
@@ -84,7 +84,9 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 height REAL NOT NULL DEFAULT 1872,
                 bg_spacing REAL NOT NULL DEFAULT 62,
                 bg_line_width REAL NOT NULL DEFAULT 1.5,
-                bg_shade INTEGER NOT NULL DEFAULT 184)""",
+                bg_shade INTEGER NOT NULL DEFAULT 184,
+                day TEXT,
+                carried INTEGER NOT NULL DEFAULT 0)""",
             "CREATE INDEX idx_pages_notebook ON pages(notebook_id, position)",
             """CREATE TABLE strokes (
                 id INTEGER PRIMARY KEY,
@@ -189,6 +191,11 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         }
         // v9: text boxes.
         if (oldVersion < 9) TEXT_SCHEMA.forEach(db::execSQL)
+        // v10: planner days.
+        if (oldVersion < 10) {
+            db.execSQL("ALTER TABLE pages ADD COLUMN day TEXT")
+            db.execSQL("ALTER TABLE pages ADD COLUMN carried INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     // ---------------------------------------------------------------- notebooks
@@ -540,7 +547,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     fun listPages(notebookId: Long): List<Page> {
         val out = ArrayList<Page>()
         readableDatabase.rawQuery(
-            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page, width, height, bg_spacing, bg_line_width, bg_shade FROM pages WHERE notebook_id=? ORDER BY position",
+            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page, width, height, bg_spacing, bg_line_width, bg_shade, day, carried FROM pages WHERE notebook_id=? ORDER BY position",
             arrayOf(notebookId.toString())
         ).use { c ->
             while (c.moveToNext()) {
@@ -548,6 +555,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                     c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3), PageTemplate.fromId(c.getInt(4)),
                     if (c.isNull(5)) null else c.getLong(5), c.getInt(6), c.getFloat(7), c.getFloat(8),
                     BackgroundStyle(c.getFloat(9), c.getFloat(10), c.getInt(11)),
+                    if (c.isNull(12)) null else c.getString(12), c.getInt(13) != 0,
                 )
             }
         }
@@ -630,6 +638,13 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         writableDatabase.update("pages", ContentValues().apply {
             put("template", template.id)
             put("updated_at", System.currentTimeMillis())
+        }, "id=?", arrayOf(pageId.toString()))
+    }
+
+    /** Planner: sets the day a page is for, and whether its unfinished tasks were carried forward. */
+    fun setPageDay(pageId: Long, day: String?, carried: Boolean) {
+        writableDatabase.update("pages", ContentValues().apply {
+            if (day != null) put("day", day) else putNull("day"); put("carried", if (carried) 1 else 0)
         }, "id=?", arrayOf(pageId.toString()))
     }
 

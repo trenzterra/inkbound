@@ -143,7 +143,9 @@ class NotebookActions(
             .setView(container)
             .setSingleChoiceItems(templates, chosen) { _, w -> chosen = w }
             .setPositiveButton("Create") { _, _ ->
-                val title = input.text.toString().trim().ifEmpty { "Untitled" }
+                var title = input.text.toString().trim().ifEmpty { "Untitled" }
+                // Planner chosen but the suggested notebook name left as it was: call it a planner.
+                if (PageTemplate.entries[chosen] == PageTemplate.TASKS && title.startsWith("Notebook ")) title = "Planner"
                 activity.lifecycleScope.launch {
                     val id = DbWriter.read { db.createNotebook(title, PageTemplate.entries[chosen], parent?.id, PageSizes.newPageHeight(activity), BackgroundPrefs.last(activity)) }
                     onChanged()

@@ -57,7 +57,9 @@ enum class PageTemplate(val id: Int, val label: String) {
     BLANK(0, "Blank"),
     LINED(1, "Lined"),
     GRID(2, "Grid"),
-    DOTS(3, "Dotted");
+    DOTS(3, "Dotted"),
+    /** Planner day: a checkbox and a line per task (see [com.onyxnotes.data.Planner]). */
+    TASKS(4, "Tasks (planner)");
 
     companion object {
         fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: BLANK
@@ -125,6 +127,10 @@ data class Page(
     val height: Float = PageGeometry.HEIGHT,
     /** Spacing, thickness and shade of the template's lines / grid / dots. */
     val style: BackgroundStyle = BackgroundStyle(),
+    /** Planner pages: the day this page is for ("2026-11-24"), else null. */
+    val day: String? = null,
+    /** Planner pages: unfinished tasks have been carried forward to a later day. */
+    val carried: Boolean = false,
 )
 
 /** A clickable area on an imported PDF page, in 0..1 coordinates of the page (top-left origin). */

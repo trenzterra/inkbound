@@ -493,6 +493,17 @@ internal class PdfInkPainter {
                 while (y < h) { var x = sp; while (x < w) { cs.moveTo(x, y); cs.lineTo(x + 0.01f, y); x += sp }; y += sp }
                 cs.stroke()
             }
+            PageTemplate.TASKS -> {
+                val P = com.onyxnotes.data.Planner
+                color(cs, grey)
+                cs.setLineWidth(st.lineWidth)
+                for (r in 0..P.rowCount(h)) { val y = P.rowTop(r); cs.moveTo(P.BOX_X, y); cs.lineTo(w - P.BOX_X, y) }
+                cs.stroke()
+                color(cs, Color.rgb(0x55, 0x55, 0x55))
+                cs.setLineWidth(3f)
+                for (r in 0 until P.rowCount(h)) { val b = P.boxRect(r); cs.addRect(b.left, b.top, b.width(), b.height()) }
+                cs.stroke()
+            }
         }
     }
 

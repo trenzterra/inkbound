@@ -61,6 +61,7 @@
 
         <View android:layout_width="1dp" android:layout_height="28dp" android:layout_marginStart="4dp" android:layout_marginEnd="6dp" android:background="#999999" />
 
+        <ImageView android:id="@+id/calendar" style="@style/IconButton" android:src="@drawable/ic_calendar" android:contentDescription="Planner calendar" android:visibility="gone" />
         <ImageView android:id="@+id/prev" style="@style/IconButton" android:src="@drawable/ic_prev" android:contentDescription="Previous page" />
         <TextView
             android:id="@+id/pageLabel"

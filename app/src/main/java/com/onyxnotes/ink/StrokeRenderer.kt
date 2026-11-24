@@ -136,6 +136,13 @@ object PageRenderer {
                 var x = sp
                 while (x < w) { canvas.drawLine(x, 0f, x, h, linePaint); x += sp }
             }
+            PageTemplate.TASKS -> {
+                val P = com.onyxnotes.data.Planner
+                for (r in 0..P.rowCount(h)) canvas.drawLine(P.BOX_X, P.rowTop(r), w - P.BOX_X, P.rowTop(r), linePaint)
+                linePaint.color = Color.rgb(0x55, 0x55, 0x55)
+                linePaint.strokeWidth = 3f
+                for (r in 0 until P.rowCount(h)) canvas.drawRect(P.boxRect(r), linePaint)
+            }
             PageTemplate.DOTS -> {
                 dotPaint.color = Color.rgb(style.dotShade, style.dotShade, style.dotShade)
                 var y = sp

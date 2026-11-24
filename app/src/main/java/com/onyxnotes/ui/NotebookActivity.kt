@@ -202,6 +202,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     override fun onResume() {
         super.onResume()
         if (::notebook.isInitialized) showTitle()
+        // Planner left open overnight: start the new day (and carry over unfinished tasks).
+        if (isPlanner && plannerCheckedDay != null && plannerCheckedDay != com.onyxnotes.data.Planner.today()) openPlannerToday()
         b.canvas.setInputPaused(false)
         ticker.post(tick)
         refreshRecordings()
@@ -362,6 +364,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.next.setOnClickListener { if (pageIndex == pages.lastIndex) addPage(pageIndex + 1) else goTo(pageIndex + 1) }
         b.pageLabel.setOnClickListener { pagePicker() }
         b.addPage.setOnClickListener { addPage(pageIndex + 1) }
+        b.calendar.setOnClickListener { calendarDialog(pages.getOrNull(pageIndex)?.day?.let { com.onyxnotes.data.Planner.parse(it) } ?: java.time.LocalDate.now()) }
         b.more.setOnClickListener { moreMenu(it) }
         b.linkBack.setOnClickListener { linkHistory.removeLastOrNull()?.let { goTo(it) }; updateNav() }
         b.toc.setOnClickListener { tocDialog() }
@@ -447,7 +450,10 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     private fun updateNav() {
-        b.pageLabel.text = getString(R.string.page_of, pageIndex + 1, pages.size)
+        val day = pages.getOrNull(pageIndex)?.day
+        b.pageLabel.text = if (isPlanner && day != null) com.onyxnotes.data.Planner.shortLabel(day) + (if (day == com.onyxnotes.data.Planner.today()) " · today" else "")
+                           else getString(R.string.page_of, pageIndex + 1, pages.size)
+        b.calendar.visibility = if (isPlanner) View.VISIBLE else View.GONE
         b.prev.isEnabled = pageIndex > 0
         b.undo.isEnabled = undo.isNotEmpty()
         b.redo.isEnabled = redo.isNotEmpty()
@@ -457,7 +463,35 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     // ------------------------------------------------------------------ pages
 
+    private val isPlanner get() = ::notebook.isInitialized && notebook.template == PageTemplate.TASKS
+    /** The day the planner last made sure today's page exists. */
+    private var plannerCheckedDay: String? = null
+
+    /**
+     * Planner: makes sure today's page exists (carrying over yesterday's unfinished tasks) and
+     * shows it. Called on opening and whenever the date has changed since.
+     */
+    private fun openPlannerToday() {
+        val today = com.onyxnotes.data.Planner.today()
+        plannerCheckedDay = today
+        lifecycleScope.launch {
+            val id = DbWriter.read { com.onyxnotes.data.Planner.pageForDay(db, notebook, today, PageSizes.newPageHeight(this@NotebookActivity)) }
+            pages = DbWriter.read { db.listPages(notebook.id) }
+            showPage(pages.indexOfFirst { it.id == id }.coerceAtLeast(0))
+        }
+    }
+
+    /** Planner: goes to [day]'s page, making it if needed. */
+    private fun goToDay(day: String) {
+        lifecycleScope.launch {
+            val id = DbWriter.read { com.onyxnotes.data.Planner.pageForDay(db, notebook, day, PageSizes.newPageHeight(this@NotebookActivity)) }
+            pages = DbWriter.read { db.listPages(notebook.id) }
+            showPage(pages.indexOfFirst { it.id == id }.coerceAtLeast(0))
+        }
+    }
+
     private fun loadPages(targetIndex: Int) {
+        if (isPlanner && plannerCheckedDay == null) { openPlannerToday(); return }
         lifecycleScope.launch {
             pages = DbWriter.read { db.listPages(notebook.id) }
             if (pages.isEmpty()) {
@@ -594,6 +628,11 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     private fun addPage(position: Int) {
+        if (isPlanner) {
+            // The next day after this page's.
+            val day = pages.getOrNull(pageIndex)?.day?.let { com.onyxnotes.data.Planner.parse(it) } ?: java.time.LocalDate.now()
+            goToDay(day.plusDays(1).toString()); return
+        }
         // New pages look like the page you're on (or your last background, next to a PDF page).
         val current = pages.getOrNull(pageIndex)
         val template = if (current == null || current.docId != null) notebook.template else current.template
@@ -642,6 +681,66 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     override fun onListenTap(pageX: Float, pageY: Float) {
         if (recordings.none { it.linkedToWriting }) { toast("No writing in this notebook is linked to a recording yet."); return }
         playAudioForWritingAt(pageX, pageY, fromListenTool = true)
+    }
+
+    // ------------------------------------------------------------------ planner calendar
+
+    /**
+     * A month calendar for the planner: each day shows how many tasks are still open (or ✓ when
+     * all are done). Tap a day to go to it.
+     */
+    private fun calendarDialog(month: java.time.LocalDate) {
+        lifecycleScope.launch {
+            val first = month.withDayOfMonth(1)
+            val days = first.lengthOfMonth()
+            val byDay = pages.filter { it.day != null }.associateBy { it.day!! }
+            val open = DbWriter.read {
+                (1..days).mapNotNull { d ->
+                    val key = first.withDayOfMonth(d).toString()
+                    byDay[key]?.let { p -> key to com.onyxnotes.data.Planner.analyse(db.loadStrokes(p.id), db.loadTexts(p.id)) }
+                }.toMap()
+            }
+            val today = java.time.LocalDate.now()
+            lateinit var dlg: AlertDialog
+            val grid = android.widget.GridLayout(this@NotebookActivity).apply { columnCount = 7; setPadding(dp(8), dp(4), dp(8), dp(4)) }
+            val cellW = dp(52)
+            val week = java.time.DayOfWeek.MONDAY
+            for (i in 0 until 7) grid.addView(android.widget.TextView(this@NotebookActivity).apply {
+                text = week.plus(i.toLong()).getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault())
+                gravity = android.view.Gravity.CENTER; textSize = 13f; setTextColor(Color.DKGRAY)
+            }, android.widget.GridLayout.LayoutParams().apply { width = cellW })
+            val lead = (first.dayOfWeek.value - week.value + 7) % 7
+            repeat(lead) { grid.addView(View(this@NotebookActivity), android.widget.GridLayout.LayoutParams().apply { width = cellW; height = dp(56) }) }
+            for (d in 1..days) {
+                val date = first.withDayOfMonth(d)
+                val rows = open[date.toString()]
+                val openN = rows?.count { it.open } ?: 0
+                val status = when {
+                    rows == null -> ""
+                    openN > 0 -> "$openN open"
+                    rows.any { it.hasTask } -> "✓"
+                    else -> "·"
+                }
+                grid.addView(android.widget.TextView(this@NotebookActivity).apply {
+                    text = "$d\n$status"
+                    gravity = android.view.Gravity.CENTER; textSize = 14f; setTextColor(Color.BLACK)
+                    if (date == today) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    background = GradientDrawable().apply {
+                        setStroke(if (date == today) dp(2) else 1, if (date == today) Color.BLACK else Color.LTGRAY)
+                        if (rows != null) setColor(0xFFEFEFEF.toInt())
+                    }
+                    setOnClickListener { dlg.dismiss(); goToDay(date.toString()) }
+                }, android.widget.GridLayout.LayoutParams().apply { width = cellW; height = dp(56); setMargins(2, 2, 2, 2) })
+            }
+            val title = first.format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.getDefault()))
+            dlg = AlertDialog.Builder(this@NotebookActivity).setTitle(title)
+                .setView(android.widget.HorizontalScrollView(this@NotebookActivity).apply { addView(grid) })
+                .setNeutralButton("‹ Previous") { _, _ -> calendarDialog(first.minusMonths(1)) }
+                .setPositiveButton("Next ›") { _, _ -> calendarDialog(first.plusMonths(1)) }
+                .setNegativeButton("Today") { _, _ -> goToDay(today.toString()) }
+                .create()
+            show(dlg)
+        }
     }
 
     // ------------------------------------------------------------------ text tool
@@ -1154,7 +1253,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             text = "This page shows a PDF, so its background isn't visible. Settings apply to the notebook's handwritten pages."
             textSize = 13f; setTextColor(Color.DKGRAY); setPadding(0, 0, 0, dp(8))
         })
-        val templates = chipRow(PageTemplate.entries.map { it.label }, { template.ordinal == it }) { template = PageTemplate.entries[it] }
+        // The planner layout is for planner notebooks only.
+        val choices = PageTemplate.entries.filter { (it == PageTemplate.TASKS) == (template == PageTemplate.TASKS) }
+        val templates = chipRow(choices.map { it.label }, { choices.indexOf(template) == it }) { template = choices[it] }
         root.addView(templates)
 
         val preview = android.widget.ImageView(this).apply {
