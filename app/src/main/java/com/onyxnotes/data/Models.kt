@@ -131,6 +131,11 @@ data class Page(
     val day: String? = null,
     /** Planner pages: unfinished tasks have been carried forward to a later day. */
     val carried: Boolean = false,
+    /**
+     * Planner pages made automatically (today's page, a day opened from the calendar…) are
+     * drafts until something is written on them; an untouched draft is removed again.
+     */
+    val draft: Boolean = false,
 )
 
 /** A clickable area on an imported PDF page, in 0..1 coordinates of the page (top-left origin). */

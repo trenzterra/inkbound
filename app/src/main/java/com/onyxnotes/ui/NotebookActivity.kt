@@ -252,6 +252,8 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private fun penActivity() = b.canvas.markPenInput()
 
     override fun onPause() {
+        // Leaving the planner: an untouched draft page (e.g. today's, if nothing was written) goes.
+        if (isFinishing && isPlanner) { val nb = notebook.id; DbWriter.write { db.discardDrafts(nb) } }
         ticker.removeCallbacks(tick)
         ticker.removeCallbacks(releaseUiHold); ticker.removeCallbacks(refreshToolbars)
         b.canvas.holdInputForUi(false)
@@ -519,6 +521,12 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             if (pages.getOrNull(pageIndex)?.id != page.id) return@launch
             pdfRect = rect; pdfUuid = uuid; pdfLinks = links
             b.canvas.showPage(page.id, page.template, strokes, bmp, rect, page.width, page.height, page.style, texts)
+            // Planner: draft pages left without writing anything on them are removed.
+            if (isPlanner && pages.any { it.draft && it.id != page.id }) {
+                DbWriter.read { db.discardDrafts(notebook.id, keep = page.id) }
+                pages = DbWriter.read { db.listPages(notebook.id) }
+                pageIndex = pages.indexOfFirst { it.id == page.id }.coerceAtLeast(0)
+            }
             updateNav()
             updateToc(page)
             prefetch(index + 1)
@@ -681,7 +689,17 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     // ------------------------------------------------------------------ ink events
 
+    /** Planner: writing on an automatic draft page makes it a real page. */
+    private fun confirmDraftPage() {
+        if (!isPlanner) return
+        val page = pages.getOrNull(pageIndex) ?: return
+        if (!page.draft) return
+        pages = pages.map { if (it.id == page.id) it.copy(draft = false) else it }
+        DbWriter.write { db.confirmDraft(page.id) }
+    }
+
     override fun onStrokeAdded(stroke: Stroke) {
+        confirmDraftPage()
         penActivity()
         undo.addLast(Action.Add(listOf(stroke))); redo.clear()
         trimUndo()
@@ -690,6 +708,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     override fun onStrokesErased(strokes: List<Stroke>) {
+        confirmDraftPage()
         penActivity()
         undo.addLast(Action.Erase(strokes)); redo.clear()
         trimUndo()
@@ -781,6 +800,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun changeTexts(old: List<TextBox>, new: List<TextBox>) {
         if (old.isEmpty() && new.isEmpty()) return
+        confirmDraftPage()
         applyTexts(old, new)
         undo.addLast(Action.Texts(old, new)); redo.clear(); trimUndo()
         updateNav()
@@ -889,6 +909,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     }
 
     override fun onStrokesSplit(removed: List<Stroke>, added: List<Stroke>) {
+        confirmDraftPage()
         penActivity()
         undo.addLast(Action.Split(removed, added)); redo.clear()
         trimUndo()
@@ -953,6 +974,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     override fun onSelectionChanged(count: Int) = updateSelectionBar()
 
     override fun onStrokesReplaced(before: List<Stroke>, after: List<Stroke>) {
+        confirmDraftPage()
         undo.addLast(Action.Replace(before, after)); redo.clear(); trimUndo()
         DbWriter.write { db.insertStrokes(notebook.id, after) }
         updateNav()

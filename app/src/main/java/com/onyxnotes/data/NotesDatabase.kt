@@ -18,7 +18,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
 
     companion object {
         const val DB_NAME = "onyxnotes.db"
-        const val DB_VERSION = 10
+        const val DB_VERSION = 11
 
         @Volatile private var instance: NotesDatabase? = null
         fun get(context: Context): NotesDatabase =
@@ -86,7 +86,9 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                 bg_line_width REAL NOT NULL DEFAULT 1.5,
                 bg_shade INTEGER NOT NULL DEFAULT 184,
                 day TEXT,
-                carried INTEGER NOT NULL DEFAULT 0)""",
+                carried INTEGER NOT NULL DEFAULT 0,
+                draft INTEGER NOT NULL DEFAULT 0,
+                carry_from TEXT)""",
             "CREATE INDEX idx_pages_notebook ON pages(notebook_id, position)",
             """CREATE TABLE strokes (
                 id INTEGER PRIMARY KEY,
@@ -195,6 +197,11 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
         if (oldVersion < 10) {
             db.execSQL("ALTER TABLE pages ADD COLUMN day TEXT")
             db.execSQL("ALTER TABLE pages ADD COLUMN carried INTEGER NOT NULL DEFAULT 0")
+        }
+        // v11: planner draft pages.
+        if (oldVersion < 11) {
+            db.execSQL("ALTER TABLE pages ADD COLUMN draft INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE pages ADD COLUMN carry_from TEXT")
         }
     }
 
@@ -547,7 +554,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
     fun listPages(notebookId: Long): List<Page> {
         val out = ArrayList<Page>()
         readableDatabase.rawQuery(
-            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page, width, height, bg_spacing, bg_line_width, bg_shade, day, carried FROM pages WHERE notebook_id=? ORDER BY position",
+            "SELECT id, uuid, notebook_id, position, template, doc_id, doc_page, width, height, bg_spacing, bg_line_width, bg_shade, day, carried, draft FROM pages WHERE notebook_id=? ORDER BY position",
             arrayOf(notebookId.toString())
         ).use { c ->
             while (c.moveToNext()) {
@@ -555,7 +562,7 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
                     c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3), PageTemplate.fromId(c.getInt(4)),
                     if (c.isNull(5)) null else c.getLong(5), c.getInt(6), c.getFloat(7), c.getFloat(8),
                     BackgroundStyle(c.getFloat(9), c.getFloat(10), c.getInt(11)),
-                    if (c.isNull(12)) null else c.getString(12), c.getInt(13) != 0,
+                    if (c.isNull(12)) null else c.getString(12), c.getInt(13) != 0, c.getInt(14) != 0,
                 )
             }
         }
@@ -639,6 +646,40 @@ class NotesDatabase internal constructor(context: Context, name: String = DB_NAM
             put("template", template.id)
             put("updated_at", System.currentTimeMillis())
         }, "id=?", arrayOf(pageId.toString()))
+    }
+
+    /** Planner: marks a page as an automatic draft that carried tasks over from [carryFrom]'s pages. */
+    fun setPageDraft(pageId: Long, draft: Boolean, carryFrom: String?) {
+        writableDatabase.update("pages", ContentValues().apply {
+            put("draft", if (draft) 1 else 0); if (carryFrom != null) put("carry_from", carryFrom) else putNull("carry_from")
+        }, "id=?", arrayOf(pageId.toString()))
+    }
+
+    /**
+     * Planner: something was written on [pageId], so if it's a draft it becomes a real page and
+     * the day it carried tasks from counts as carried over. Returns true if it was a draft.
+     */
+    fun confirmDraft(pageId: Long): Boolean {
+        val (notebook, from) = readableDatabase.rawQuery("SELECT notebook_id, carry_from FROM pages WHERE id=? AND draft=1", arrayOf(pageId.toString())).use {
+            if (!it.moveToFirst()) return false
+            it.getLong(0) to (if (it.isNull(1)) null else it.getString(1))
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("UPDATE pages SET draft=0, carry_from=NULL WHERE id=?", arrayOf<Any>(pageId))
+            if (from != null) db.execSQL("UPDATE pages SET carried=1 WHERE notebook_id=? AND day=?", arrayOf<Any>(notebook, from))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return true
+    }
+
+    /** Planner: removes draft pages of [notebookId] that were never written on, except [keep]. */
+    fun discardDrafts(notebookId: Long, keep: Long? = null): Int {
+        val drafts = listPages(notebookId).filter { it.draft && it.id != keep }
+        // Highest position first, so the positions of the others stay valid.
+        for (p in drafts.sortedByDescending { it.position }) deletePage(p)
+        return drafts.size
     }
 
     /** Planner: sets the day a page is for, and whether its unfinished tasks were carried forward. */

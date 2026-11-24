@@ -101,6 +101,7 @@ object Planner {
         if (last < 0) return pageForDay(db, notebook, day, usualHeight)
         val id = db.insertPage(notebook.id, last + 1, PageTemplate.TASKS, usualHeight)
         db.setPageDay(id, day, carried = false)
+        db.setPageDraft(id, true, null)
         db.saveTexts(notebook.id, listOf(titleBox(id, day, pages.count { it.day == day } + 1)))
         return id
     }
@@ -120,7 +121,7 @@ object Planner {
         // A new planner's first page, still empty: it becomes this day.
         val blank = pages.singleOrNull()?.takeIf { it.day == null && db.loadStrokes(it.id).isEmpty() && db.loadTexts(it.id).isEmpty() }
         // The latest earlier day's pages (a day can have several) whose open tasks haven't moved on yet.
-        val earlierDay = pages.mapNotNull { it.day }.filter { it < day }.maxOrNull()
+        val earlierDay = pages.filter { !it.draft }.mapNotNull { it.day }.filter { it < day }.maxOrNull()
         val carryFrom = if (day == today && earlierDay != null) pages.filter { it.day == earlierDay && !it.carried } else emptyList()
         val from = carryFrom.map { db.loadStrokes(it.id) to db.loadTexts(it.id) }
         val openRows = from.sumOf { (s, t) -> analyse(s, t).count { it.open } }
@@ -135,14 +136,16 @@ object Planner {
         db.setPageDay(pageId, day, carried = false)
         db.saveTexts(notebook.id, listOf(titleBox(pageId, day)))
         var row = 0
-        carryFrom.forEachIndexed { i, p ->
+        carryFrom.forEachIndexed { i, _ ->
             val (s, t) = from[i]
             val (cs, ct) = carryOver(s, t, pageId, row)
             row += analyse(s, t).count { it.open }
             db.insertStrokes(notebook.id, cs)
             db.saveTexts(notebook.id, ct)
-            db.setPageDay(p.id, p.day, carried = true)
         }
+        // A draft until you write on it (see NotesDatabase.confirmDraft): the earlier day's
+        // tasks only count as carried over then; an untouched draft is removed again.
+        db.setPageDraft(pageId, true, if (carryFrom.isNotEmpty()) earlierDay else null)
         return pageId
     }
 }
