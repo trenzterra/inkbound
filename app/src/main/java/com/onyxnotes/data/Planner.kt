@@ -129,14 +129,39 @@ object Planner {
     /** The latest day before [day] with pages you've written on (null if none). */
     private fun earlierDay(pages: List<Page>, day: String) = pages.filter { !it.draft }.mapNotNull { it.day }.filter { it < day }.maxOrNull()
 
-    /** Copies the [sources]' rows onto [pageId] from [firstRow] on; returns the rows moved, per source page. */
+    /** The arrow left in a moved task's box on the day it moved from. */
+    const val MOVED_MARK = "→"
+
+    /** "23\nNov": the day a moved task was first written, shown in its box. */
+    fun originLabel(day: String): String = parse(day).let { d ->
+        "${d.dayOfMonth}\n" + d.format(DateTimeFormatter.ofPattern("MMM", Locale.getDefault()))
+    }
+
+    /** The origin label in [row]'s box on a page, if the task there was moved in from another day. */
+    fun originIn(texts: List<TextBox>, row: Int): String? =
+        texts.firstOrNull { it.x < TEXT_X - 10f && it.text != MOVED_MARK && it.y >= HEADER && rowOf(it.y + 4f) == row }?.text
+
+    private fun originBox(pageId: Long, row: Int, label: String): TextBox {
+        val b = boxRect(row)
+        return TextBox(IdGen.next(), pageId, b.left + 4f, b.top + 2f, BOX - 4f, label, 23f, android.graphics.Color.rgb(0x55, 0x55, 0x55))
+    }
+
+    /**
+     * Copies the [sources]' rows onto [pageId] from [firstRow] on, each with the day it was first
+     * written in its box; returns the rows moved, per source page.
+     */
     private fun place(db: NotesDatabase, notebook: Notebook, pageId: Long, firstRow: Int, sources: List<Source>): Map<Long, List<Int>> {
         var row = firstRow
         val moved = LinkedHashMap<Long, List<Int>>()
         for (src in sources) {
             val (cs, ct) = carryOver(src.strokes, src.texts, pageId, row, src.rows)
+            // Where each task came from: kept from earlier moves, else the day it's moving from.
+            val labels = src.rows.mapIndexedNotNull { i, r ->
+                val label = originIn(src.texts, r) ?: src.page.day?.let(::originLabel) ?: return@mapIndexedNotNull null
+                originBox(pageId, row + i, label)
+            }
             db.insertStrokes(notebook.id, cs)
-            db.saveTexts(notebook.id, ct)
+            db.saveTexts(notebook.id, ct + labels)
             row += src.rows.size
             moved[src.page.id] = src.rows
         }
@@ -148,10 +173,15 @@ object Planner {
         for ((pageId, rows) in moved) {
             if (rows.isEmpty()) continue
             db.addCarriedRows(pageId, rows)
+            // The date label (if the task had come from elsewhere) has moved on with it; the
+            // arrow takes its place here.
+            val texts = db.loadTexts(pageId)
+            val labels = rows.mapNotNull { r -> texts.firstOrNull { it.x < TEXT_X - 10f && it.text != MOVED_MARK && it.y >= HEADER && rowOf(it.y + 4f) == r }?.id }
+            db.deleteTexts(notebookId, labels)
             db.saveTexts(notebookId, rows.map { r ->
                 val b = boxRect(r)
                 // Left of the task area, so it's neither a task nor a tick.
-                TextBox(IdGen.next(), pageId, b.left + 8f, b.top + 2f, BOX, "→", 44f, android.graphics.Color.rgb(0x66, 0x66, 0x66))
+                TextBox(IdGen.next(), pageId, b.left + 8f, b.top + 2f, BOX, MOVED_MARK, 44f, android.graphics.Color.rgb(0x66, 0x66, 0x66))
             })
         }
     }

@@ -178,6 +178,24 @@ class PlannerTest {
         assertEquals(listOf("2026-11-23", "2026-11-24"), db.listPages(nb).map { it.day })
     }
 
+    @Test fun movedTasksShowTheDayTheyCameFrom() {
+        val nb = planner()
+        val notebook = db.getNotebook(nb)!!
+        val mon = Planner.pageForDay(db, notebook, "2026-11-23", 1872f, today = "2026-11-23")
+        db.insertStrokes(nb, listOf(task(mon, 0, 1))); Planner.confirm(db, mon)
+        val tue = Planner.carryToNextDay(db, notebook, "2026-11-23", 1872f).first!!
+        assertEquals(Planner.originLabel("2026-11-23"), Planner.originIn(db.loadTexts(tue), 0))
+        assertTrue(Planner.originLabel("2026-11-23").startsWith("23"))
+        // The label is neither a task nor a tick.
+        assertEquals(1, Planner.openCount(db.loadStrokes(tue), db.loadTexts(tue)))
+
+        // Moved again: Wednesday still says it came from the 23rd; Tuesday's box shows the arrow.
+        val wed = Planner.carryToNextDay(db, notebook, "2026-11-24", 1872f).first!!
+        assertEquals(Planner.originLabel("2026-11-23"), Planner.originIn(db.loadTexts(wed), 0))
+        assertEquals(null, Planner.originIn(db.loadTexts(tue), 0))
+        assertEquals(1, db.loadTexts(tue).count { it.text == Planner.MOVED_MARK })
+    }
+
     @Test fun movingIntoAFullDayContinuesOnAnotherPage() {
         val nb = planner()
         val notebook = db.getNotebook(nb)!!

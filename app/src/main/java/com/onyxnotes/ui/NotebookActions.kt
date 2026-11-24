@@ -130,22 +130,39 @@ class NotebookActions(
             )
             selectAll()
         }
-        val templates = PageTemplate.entries.map { it.label }.toTypedArray()
         var chosen = (parent?.template ?: PageTemplate.LINED).ordinal
+        val pad = (20 * activity.resources.displayMetrics.density).toInt()
+        val suggested = setOf(input.text.toString(), "Planner")
+        // Name first, then the page style, in one scrolling view so the name is always visible.
+        val styles = android.widget.RadioGroup(activity).apply { setPadding(0, pad / 2, 0, 0) }
+        PageTemplate.entries.forEachIndexed { i, t ->
+            styles.addView(android.widget.RadioButton(activity).apply {
+                id = 400 + i; text = if (t == PageTemplate.TASKS) "${t.label}: a page per day, tasks with tick boxes" else t.label
+                textSize = 16f; setPadding(pad / 4, pad / 2, 0, pad / 2)
+            })
+        }
+        styles.check(400 + chosen)
+        styles.setOnCheckedChangeListener { _, id ->
+            chosen = id - 400
+            // Swap the suggested name to fit (a name you typed yourself is kept).
+            if (parent == null && input.text.toString() in suggested) {
+                input.setText(if (PageTemplate.entries[chosen] == PageTemplate.TASKS) "Planner" else suggested.first())
+                input.selectAll()
+            }
+        }
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = (20 * activity.resources.displayMetrics.density).toInt()
             setPadding(pad, pad / 2, pad, 0)
+            addView(android.widget.TextView(activity).apply { text = "Name"; textSize = 14f })
             addView(input)
+            addView(android.widget.TextView(activity).apply { text = "Page style"; textSize = 14f; setPadding(0, pad, 0, 0) })
+            addView(styles)
         }
         AlertDialog.Builder(activity)
             .setTitle(if (parent == null) "New notebook" else "New sub-notebook in “${parent.title}”")
-            .setView(container)
-            .setSingleChoiceItems(templates, chosen) { _, w -> chosen = w }
+            .setView(android.widget.ScrollView(activity).apply { addView(container) })
             .setPositiveButton("Create") { _, _ ->
-                var title = input.text.toString().trim().ifEmpty { "Untitled" }
-                // Planner chosen but the suggested notebook name left as it was: call it a planner.
-                if (PageTemplate.entries[chosen] == PageTemplate.TASKS && title.startsWith("Notebook ")) title = "Planner"
+                val title = input.text.toString().trim().ifEmpty { "Untitled" }
                 activity.lifecycleScope.launch {
                     val id = DbWriter.read { db.createNotebook(title, PageTemplate.entries[chosen], parent?.id, PageSizes.newPageHeight(activity), BackgroundPrefs.last(activity)) }
                     onChanged()
