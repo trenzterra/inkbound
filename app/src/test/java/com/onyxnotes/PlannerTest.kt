@@ -88,6 +88,27 @@ class PlannerTest {
         assertEquals(listOf("2026-11-23", "2026-11-24", "2026-11-25", "2026-11-27"), db.listPages(nb).map { it.day })
     }
 
+    @Test fun aDayCanHaveSeveralPagesAndAllAreCarriedOver() {
+        val nb = planner()
+        val notebook = db.getNotebook(nb)!!
+        val mon1 = Planner.pageForDay(db, notebook, "2026-11-23", 1872f, today = "2026-11-23")
+        val mon2 = Planner.addPageToDay(db, notebook, "2026-11-23", 1872f)
+        assertEquals(listOf(mon1, mon2), db.listPages(nb).map { it.id })
+        assertEquals(listOf("2026-11-23", "2026-11-23"), db.listPages(nb).map { it.day })
+        assertTrue(db.loadTexts(mon2).single().text.endsWith("page 2"))
+        // Going to the day still opens its first page.
+        assertEquals(mon1, Planner.pageForDay(db, notebook, "2026-11-23", 1872f, today = "2026-11-23"))
+
+        db.insertStrokes(nb, listOf(task(mon1, 0, 1), task(mon1, 1, 2), tick(mon1, 1), task(mon2, 0, 3), task(mon2, 2, 4)))
+        val tue = Planner.pageForDay(db, notebook, "2026-11-24", 1872f, today = "2026-11-24")
+        val carried = db.loadStrokes(tue).sortedBy { it.createdAt }
+        assertEquals("open tasks from both pages, in order", listOf(1L, 3L, 4L), carried.map { it.createdAt })
+        assertEquals(listOf(0, 1, 2), carried.map { Planner.rowOf(it.bounds.centerY()) })
+        assertTrue(db.listPages(nb).filter { it.day == "2026-11-23" }.all { it.carried })
+        // The next day's pages come after both of Monday's.
+        assertEquals(listOf(mon1, mon2, tue), db.listPages(nb).map { it.id })
+    }
+
     @Test fun plannerDaysSurviveBackupAndRestore() {
         val nb = planner()
         val mon = Planner.pageForDay(db, db.getNotebook(nb)!!, "2026-11-23", 1872f, today = "2026-11-23")

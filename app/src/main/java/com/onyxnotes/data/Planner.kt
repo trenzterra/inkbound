@@ -59,10 +59,11 @@ object Planner {
      * The writing of the unfinished tasks on a page, moved into rows 0, 1, 2… of a new page
      * (new ids; times are kept so writing stays linked to its audio).
      */
-    fun carryOver(strokes: List<Stroke>, texts: List<TextBox>, newPageId: Long): Pair<List<Stroke>, List<TextBox>> {
+    fun carryOver(strokes: List<Stroke>, texts: List<TextBox>, newPageId: Long, firstRow: Int = 0): Pair<List<Stroke>, List<TextBox>> {
         val open = analyse(strokes, texts).filter { it.open }.map { it.row }
         val outS = ArrayList<Stroke>(); val outT = ArrayList<TextBox>()
-        open.forEachIndexed { newRow, oldRow ->
+        open.forEachIndexed { i, oldRow ->
+            val newRow = firstRow + i
             val dy = rowTop(newRow) - rowTop(oldRow)
             for (s in strokes) {
                 if (rowOf(s.bounds.centerY()) != oldRow || isTick(s)) continue
@@ -89,8 +90,20 @@ object Planner {
     /** "Tue 24 Nov" */
     fun shortLabel(day: String): String = parse(day).format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()))
 
-    private fun titleBox(pageId: Long, day: String) =
-        TextBox(IdGen.next(), pageId, BOX_X, 70f, PageGeometry.WIDTH - 2 * BOX_X, title(day), 56f, android.graphics.Color.BLACK)
+    private fun titleBox(pageId: Long, day: String, pageNo: Int = 1) =
+        TextBox(IdGen.next(), pageId, BOX_X, 70f, PageGeometry.WIDTH - 2 * BOX_X,
+            title(day) + (if (pageNo > 1) " · page $pageNo" else ""), 56f, android.graphics.Color.BLACK)
+
+    /** Adds another page to [day] (after its last page); returns the new page's id. */
+    fun addPageToDay(db: NotesDatabase, notebook: Notebook, day: String, usualHeight: Float): Long {
+        val pages = db.listPages(notebook.id)
+        val last = pages.indexOfLast { it.day == day }
+        if (last < 0) return pageForDay(db, notebook, day, usualHeight)
+        val id = db.insertPage(notebook.id, last + 1, PageTemplate.TASKS, usualHeight)
+        db.setPageDay(id, day, carried = false)
+        db.saveTexts(notebook.id, listOf(titleBox(id, day, pages.count { it.day == day } + 1)))
+        return id
+    }
 
     /** Height for a page that must hold [rows] task rows (at least the usual page height). */
     fun heightFor(rows: Int, usual: Float) = maxOf(usual, HEADER + (rows + 4) * ROW_H)
@@ -106,12 +119,11 @@ object Planner {
 
         // A new planner's first page, still empty: it becomes this day.
         val blank = pages.singleOrNull()?.takeIf { it.day == null && db.loadStrokes(it.id).isEmpty() && db.loadTexts(it.id).isEmpty() }
-        val earlier = pages.filter { it.day != null && it.day < day }.maxByOrNull { it.day!! }
-        val carryFrom = if (day == today) earlier?.takeIf { !it.carried } else null
-        val carriedS: List<Stroke>; val carriedT: List<TextBox>
-        val fromStrokes = carryFrom?.let { db.loadStrokes(it.id) }.orEmpty()
-        val fromTexts = carryFrom?.let { db.loadTexts(it.id) }.orEmpty()
-        val openRows = analyse(fromStrokes, fromTexts).count { it.open }
+        // The latest earlier day's pages (a day can have several) whose open tasks haven't moved on yet.
+        val earlierDay = pages.mapNotNull { it.day }.filter { it < day }.maxOrNull()
+        val carryFrom = if (day == today && earlierDay != null) pages.filter { it.day == earlierDay && !it.carried } else emptyList()
+        val from = carryFrom.map { db.loadStrokes(it.id) to db.loadTexts(it.id) }
+        val openRows = from.sumOf { (s, t) -> analyse(s, t).count { it.open } }
 
         val pageId = if (blank != null) {
             blank.id
@@ -122,12 +134,14 @@ object Planner {
         }
         db.setPageDay(pageId, day, carried = false)
         db.saveTexts(notebook.id, listOf(titleBox(pageId, day)))
-        if (carryFrom != null) {
-            val (s, t) = carryOver(fromStrokes, fromTexts, pageId)
-            carriedS = s; carriedT = t
-            db.insertStrokes(notebook.id, carriedS)
-            db.saveTexts(notebook.id, carriedT)
-            db.setPageDay(carryFrom.id, carryFrom.day, carried = true)
+        var row = 0
+        carryFrom.forEachIndexed { i, p ->
+            val (s, t) = from[i]
+            val (cs, ct) = carryOver(s, t, pageId, row)
+            row += analyse(s, t).count { it.open }
+            db.insertStrokes(notebook.id, cs)
+            db.saveTexts(notebook.id, ct)
+            db.setPageDay(p.id, p.day, carried = true)
         }
         return pageId
     }

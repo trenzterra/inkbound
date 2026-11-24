@@ -363,7 +363,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.prev.setOnClickListener { goTo(pageIndex - 1) }
         b.next.setOnClickListener { if (pageIndex == pages.lastIndex) addPage(pageIndex + 1) else goTo(pageIndex + 1) }
         b.pageLabel.setOnClickListener { pagePicker() }
-        b.addPage.setOnClickListener { addPage(pageIndex + 1) }
+        b.addPage.setOnClickListener { addPage(pageIndex + 1, it) }
         b.calendar.setOnClickListener { calendarDialog(pages.getOrNull(pageIndex)?.day?.let { com.onyxnotes.data.Planner.parse(it) } ?: java.time.LocalDate.now()) }
         b.more.setOnClickListener { moreMenu(it) }
         b.linkBack.setOnClickListener { linkHistory.removeLastOrNull()?.let { goTo(it) }; updateNav() }
@@ -451,7 +451,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
 
     private fun updateNav() {
         val day = pages.getOrNull(pageIndex)?.day
-        b.pageLabel.text = if (isPlanner && day != null) com.onyxnotes.data.Planner.shortLabel(day) + (if (day == com.onyxnotes.data.Planner.today()) " · today" else "")
+        val sameDay = if (day != null) pages.filter { it.day == day } else emptyList()
+        val nOf = if (sameDay.size > 1) " · ${sameDay.indexOfFirst { it.id == pages[pageIndex].id } + 1}/${sameDay.size}" else ""
+        b.pageLabel.text = if (isPlanner && day != null) com.onyxnotes.data.Planner.shortLabel(day) + (if (day == com.onyxnotes.data.Planner.today()) " · today" else "") + nOf
                            else getString(R.string.page_of, pageIndex + 1, pages.size)
         b.calendar.visibility = if (isPlanner) View.VISIBLE else View.GONE
         b.prev.isEnabled = pageIndex > 0
@@ -627,11 +629,28 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         showPage(index)
     }
 
-    private fun addPage(position: Int) {
+    private fun addPage(position: Int, anchor: View? = null) {
         if (isPlanner) {
-            // The next day after this page's.
-            val day = pages.getOrNull(pageIndex)?.day?.let { com.onyxnotes.data.Planner.parse(it) } ?: java.time.LocalDate.now()
-            goToDay(day.plusDays(1).toString()); return
+            val dayStr = pages.getOrNull(pageIndex)?.day
+            val day = dayStr?.let { com.onyxnotes.data.Planner.parse(it) } ?: java.time.LocalDate.now()
+            val next = day.plusDays(1).toString()
+            if (anchor == null || dayStr == null) { goToDay(next); return } // swipe past the end: next day
+            b.canvas.setInputPaused(true)
+            PopupMenu(this, anchor).apply {
+                menu.add(0, 1, 0, "Another page for ${com.onyxnotes.data.Planner.shortLabel(dayStr)}")
+                menu.add(0, 2, 0, "Next day (${com.onyxnotes.data.Planner.shortLabel(next)})")
+                setOnMenuItemClickListener {
+                    if (it.itemId == 1) lifecycleScope.launch {
+                        val id = DbWriter.read { com.onyxnotes.data.Planner.addPageToDay(db, notebook, dayStr, PageSizes.newPageHeight(this@NotebookActivity)) }
+                        pages = DbWriter.read { db.listPages(notebook.id) }
+                        showPage(pages.indexOfFirst { p -> p.id == id }.coerceAtLeast(0))
+                    } else goToDay(next)
+                    true
+                }
+                setOnDismissListener { b.canvas.setInputPaused(false) }
+                show()
+            }
+            return
         }
         // New pages look like the page you're on (or your last background, next to a PDF page).
         val current = pages.getOrNull(pageIndex)
@@ -693,11 +712,12 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         lifecycleScope.launch {
             val first = month.withDayOfMonth(1)
             val days = first.lengthOfMonth()
-            val byDay = pages.filter { it.day != null }.associateBy { it.day!! }
+            val byDay = pages.filter { it.day != null }.groupBy { it.day!! }
             val open = DbWriter.read {
                 (1..days).mapNotNull { d ->
                     val key = first.withDayOfMonth(d).toString()
-                    byDay[key]?.let { p -> key to com.onyxnotes.data.Planner.analyse(db.loadStrokes(p.id), db.loadTexts(p.id)) }
+                    // All of the day's pages together.
+                    byDay[key]?.let { ps -> key to ps.flatMap { p -> com.onyxnotes.data.Planner.analyse(db.loadStrokes(p.id), db.loadTexts(p.id)) } }
                 }.toMap()
             }
             val today = java.time.LocalDate.now()
@@ -1375,7 +1395,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
     private fun moreMenu(anchor: View) {
         b.canvas.setInputPaused(true)
         PopupMenu(this, anchor).apply {
-            menu.add(0, 1, 0, "Insert page before")
+            if (!isPlanner) menu.add(0, 1, 0, "Insert page before") // planner: use + (this day / next day)
             menu.add(0, 2, 0, "Delete this page")
             menu.add(0, 3, 0, "Clear this page")
             menu.add(0, 4, 0, "Page background…")
