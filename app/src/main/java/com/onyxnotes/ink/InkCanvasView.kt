@@ -353,6 +353,8 @@ class InkCanvasView @JvmOverloads constructor(
      */
     fun holdInputForUi(hold: Boolean) {
         if (uiHold == hold) return
+        // Never while writing: a palm resting on a toolbar mustn't interrupt the stroke.
+        if (hold && (input?.isPenDown == true || android.os.SystemClock.uptimeMillis() - lastPenInputAt < 400)) return
         uiHold = hold
         applyPause()
     }

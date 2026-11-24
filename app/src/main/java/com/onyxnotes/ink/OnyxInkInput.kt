@@ -30,6 +30,9 @@ class OnyxInkInput(
 
     override val isLowLatency = true
 
+    @Volatile private var penDown = false
+    override val isPenDown get() = penDown
+
     private val main = Handler(Looper.getMainLooper())
     private val maxPressure: Float = runCatching { EpdController.getMaxTouchPressure() }
         .getOrDefault(0f).takeIf { it > 0f } ?: 4096f
@@ -44,8 +47,8 @@ class OnyxInkInput(
     private var widthPx = 3f
 
     private val callback = object : RawInputCallback() {
-        override fun onBeginRawDrawing(b: Boolean, p: TouchPoint) {}
-        override fun onEndRawDrawing(b: Boolean, p: TouchPoint) {}
+        override fun onBeginRawDrawing(b: Boolean, p: TouchPoint) { penDown = true }
+        override fun onEndRawDrawing(b: Boolean, p: TouchPoint) { penDown = false }
         override fun onRawDrawingTouchPointMoveReceived(p: TouchPoint) {}
 
         override fun onRawDrawingTouchPointListReceived(list: TouchPointList) {
@@ -59,8 +62,8 @@ class OnyxInkInput(
             }
         }
 
-        override fun onBeginRawErasing(b: Boolean, p: TouchPoint) {}
-        override fun onEndRawErasing(b: Boolean, p: TouchPoint) {}
+        override fun onBeginRawErasing(b: Boolean, p: TouchPoint) { penDown = true }
+        override fun onEndRawErasing(b: Boolean, p: TouchPoint) { penDown = false }
         override fun onRawErasingTouchPointMoveReceived(p: TouchPoint) {}
 
         override fun onRawErasingTouchPointListReceived(list: TouchPointList) {

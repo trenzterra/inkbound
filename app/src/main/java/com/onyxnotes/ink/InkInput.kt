@@ -55,6 +55,9 @@ interface InkInput {
     /** Lets screen updates of the rest of the UI through (Boox pen mode can hold them back). */
     fun releaseHeldUpdates() {}
 
+    /** True while the pen is touching the page (mid-stroke). */
+    val isPenDown: Boolean get() = false
+
     /** Forward non-raw touch events. Returns true if consumed. */
     fun onTouchEvent(event: MotionEvent): Boolean = false
 

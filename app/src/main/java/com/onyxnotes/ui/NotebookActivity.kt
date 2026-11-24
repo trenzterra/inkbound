@@ -200,7 +200,6 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         b.canvas.setInputPaused(false)
         ticker.post(tick)
         refreshRecordings()
-        ticker.postDelayed(releaseHeld, PEN_IDLE_MS)
     }
 
     // ------------------------------------------------------------------ staying responsive
@@ -223,37 +222,17 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         val handled = super.dispatchTouchEvent(ev)
         if (ev.actionMasked == android.view.MotionEvent.ACTION_UP || ev.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
             ticker.removeCallbacks(releaseUiHold)
-            ticker.postDelayed(releaseUiHold, 600) // let the button's screen update finish first
+            ticker.postDelayed(releaseUiHold, 350) // let the button's screen update finish first
         }
         return handled
     }
 
-    /**
-     * The Boox pen layer can hold back screen updates of the toolbars while it's active, which
-     * makes them look stuck. Shortly after you stop writing, and then every few seconds while the
-     * pen is idle, the held updates are let through, so the toolbars always come back by themselves.
-     */
-    private val releaseHeld = object : Runnable {
-        override fun run() {
-            val idle = android.os.SystemClock.uptimeMillis() - b.canvas.lastPenInputAt
-            if (idle >= PEN_IDLE_MS) b.canvas.releaseHeldUpdates()
-            ticker.removeCallbacks(this)
-            ticker.postDelayed(this, if (idle >= PEN_IDLE_MS) HELD_UPDATE_INTERVAL_MS else PEN_IDLE_MS - idle + 50)
-        }
-    }
-    private val PEN_IDLE_MS = 1500L
-    private val HELD_UPDATE_INTERVAL_MS = 5000L
-
-    /** Pen input just happened: let held updates through once it pauses. */
-    private fun penActivity() {
-        b.canvas.markPenInput()
-        ticker.removeCallbacks(releaseHeld)
-        ticker.postDelayed(releaseHeld, PEN_IDLE_MS + 50)
-    }
+    /** Pen input just happened. */
+    private fun penActivity() = b.canvas.markPenInput()
 
     override fun onPause() {
         ticker.removeCallbacks(tick)
-        ticker.removeCallbacks(releaseHeld); ticker.removeCallbacks(releaseUiHold)
+        ticker.removeCallbacks(releaseUiHold)
         b.canvas.holdInputForUi(false)
         b.canvas.setInputPaused(true)
         super.onPause()
