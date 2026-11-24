@@ -485,6 +485,20 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         }
     }
 
+    /** Planner: copies [day]'s unfinished tasks to the next day now (not waiting for midnight). */
+    private fun moveTasksToNextDay(day: String) {
+        lifecycleScope.launch {
+            val (id, n) = DbWriter.read { com.onyxnotes.data.Planner.carryToNextDay(db, notebook, day, PageSizes.newPageHeight(this@NotebookActivity)) }
+            pages = DbWriter.read { db.listPages(notebook.id) }
+            if (id == null) {
+                toast("No unfinished tasks to move (tasks already moved, and ticked ones, stay).")
+                showPage(pageIndex.coerceIn(0, pages.lastIndex)); return@launch
+            }
+            toast("Moved $n unfinished task${if (n == 1) "" else "s"} to ${com.onyxnotes.data.Planner.shortLabel(com.onyxnotes.data.Planner.parse(day).plusDays(1).toString())}. They're marked → here.")
+            showPage(pages.indexOfFirst { it.id == id }.coerceAtLeast(0))
+        }
+    }
+
     /** Planner: goes to [day]'s page, making it if needed. */
     private fun goToDay(day: String) {
         lifecycleScope.launch {
@@ -647,7 +661,9 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
             PopupMenu(this, anchor).apply {
                 menu.add(0, 1, 0, "Another page for ${com.onyxnotes.data.Planner.shortLabel(dayStr)}")
                 menu.add(0, 2, 0, "Next day (${com.onyxnotes.data.Planner.shortLabel(next)})")
+                menu.add(0, 3, 0, "Move unfinished tasks to ${com.onyxnotes.data.Planner.shortLabel(next)}")
                 setOnMenuItemClickListener {
+                    if (it.itemId == 3) { moveTasksToNextDay(dayStr); return@setOnMenuItemClickListener true }
                     if (it.itemId == 1) lifecycleScope.launch {
                         val id = DbWriter.read { com.onyxnotes.data.Planner.addPageToDay(db, notebook, dayStr, PageSizes.newPageHeight(this@NotebookActivity)) }
                         pages = DbWriter.read { db.listPages(notebook.id) }
@@ -695,7 +711,7 @@ class NotebookActivity : AppCompatActivity(), InkCanvasView.Listener {
         val page = pages.getOrNull(pageIndex) ?: return
         if (!page.draft) return
         pages = pages.map { if (it.id == page.id) it.copy(draft = false) else it }
-        DbWriter.write { db.confirmDraft(page.id) }
+        DbWriter.write { com.onyxnotes.data.Planner.confirm(db, page.id) }
     }
 
     override fun onStrokeAdded(stroke: Stroke) {

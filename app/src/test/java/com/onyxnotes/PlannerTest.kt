@@ -61,7 +61,7 @@ class PlannerTest {
         assertTrue(db.loadTexts(mon).single().text.contains("23"))
 
         db.insertStrokes(nb, listOf(task(mon, 0, 111), tick(mon, 0), task(mon, 1, 222), task(mon, 4, 333)))
-        assertTrue("writing makes the draft a real page", db.confirmDraft(mon))
+        assertTrue("writing makes the draft a real page", Planner.confirm(db, mon))
 
         // Next day: rows 1 and 4 (not ticked) are copied to rows 0 and 1; row 0 (done) isn't.
         val tue = Planner.pageForDay(db, notebook, "2026-11-24", 1872f, today = "2026-11-24")
@@ -70,10 +70,13 @@ class PlannerTest {
         assertEquals(listOf(0, 1), carried.sortedBy { it.createdAt }.map { Planner.rowOf(it.bounds.centerY()) })
         assertEquals(2, Planner.openCount(carried, db.loadTexts(tue)))
         assertTrue(db.listPages(nb).first { it.id == tue }.draft)
-        assertFalse("not carried until Tuesday is written on", db.listPages(nb).first { it.id == mon }.carried)
-        db.confirmDraft(tue)
-        assertTrue(db.listPages(nb).first { it.id == mon }.carried)
-        // Monday's page is unchanged.
+        assertTrue("not carried until Tuesday is written on", db.listPages(nb).first { it.id == mon }.carriedRows.isEmpty())
+        Planner.confirm(db, tue)
+        assertEquals(setOf(1, 4), db.listPages(nb).first { it.id == mon }.carriedRows)
+        // The moved tasks are marked with an arrow in their box; that's neither a task nor a tick.
+        assertEquals(2, db.loadTexts(mon).count { it.text == "→" })
+        assertEquals(2, Planner.openCount(db.loadStrokes(mon), db.loadTexts(mon)))
+        // Monday's handwriting is unchanged.
         assertEquals(4, db.loadStrokes(mon).size)
 
         // Opening Tuesday again doesn't carry anything twice.
@@ -82,7 +85,7 @@ class PlannerTest {
 
         // Skipped days: Friday gets what was still open on Tuesday (one now ticked).
         db.insertStrokes(nb, listOf(tick(tue, 0)))
-        db.confirmDraft(tue)
+        Planner.confirm(db, tue)
         val fri = Planner.pageForDay(db, notebook, "2026-11-27", 1872f, today = "2026-11-27")
         assertEquals(listOf(333L), db.loadStrokes(fri).map { it.createdAt })
         assertEquals(listOf("2026-11-23", "2026-11-24", "2026-11-27"), db.listPages(nb).map { it.day })
@@ -105,13 +108,13 @@ class PlannerTest {
         assertEquals(mon1, Planner.pageForDay(db, notebook, "2026-11-23", 1872f, today = "2026-11-23"))
 
         db.insertStrokes(nb, listOf(task(mon1, 0, 1), task(mon1, 1, 2), tick(mon1, 1), task(mon2, 0, 3), task(mon2, 2, 4)))
-        db.confirmDraft(mon1); db.confirmDraft(mon2)
+        Planner.confirm(db, mon1); Planner.confirm(db, mon2)
         val tue = Planner.pageForDay(db, notebook, "2026-11-24", 1872f, today = "2026-11-24")
-        db.confirmDraft(tue)
+        Planner.confirm(db, tue)
         val carried = db.loadStrokes(tue).sortedBy { it.createdAt }
         assertEquals("open tasks from both pages, in order", listOf(1L, 3L, 4L), carried.map { it.createdAt })
         assertEquals(listOf(0, 1, 2), carried.map { Planner.rowOf(it.bounds.centerY()) })
-        assertTrue(db.listPages(nb).filter { it.day == "2026-11-23" }.all { it.carried })
+        assertEquals(listOf(setOf(0), setOf(0, 2)), db.listPages(nb).filter { it.day == "2026-11-23" }.map { it.carriedRows })
         // The next day's pages come after both of Monday's.
         assertEquals(listOf(mon1, mon2, tue), db.listPages(nb).map { it.id })
     }
@@ -120,22 +123,22 @@ class PlannerTest {
         val nb = planner()
         val notebook = db.getNotebook(nb)!!
         val mon = Planner.pageForDay(db, notebook, "2026-11-23", 1872f, today = "2026-11-23")
-        db.insertStrokes(nb, listOf(task(mon, 0, 7))); db.confirmDraft(mon)
+        db.insertStrokes(nb, listOf(task(mon, 0, 7))); Planner.confirm(db, mon)
 
         // Tuesday is opened (with Monday's open task on it) but nothing is written: it goes.
         val tue = Planner.pageForDay(db, notebook, "2026-11-24", 1872f, today = "2026-11-24")
         assertEquals(1, db.loadStrokes(tue).size)
         assertEquals(1, db.discardDrafts(nb))
         assertEquals(listOf("2026-11-23"), db.listPages(nb).map { it.day })
-        assertFalse(db.listPages(nb).single().carried)
+        assertTrue(db.listPages(nb).single().carriedRows.isEmpty())
 
         // So Wednesday, the next day used, still gets Monday's open task.
         val wed = Planner.pageForDay(db, notebook, "2026-11-25", 1872f, today = "2026-11-25")
         assertEquals(listOf(7L), db.loadStrokes(wed).map { it.createdAt })
-        db.confirmDraft(wed)
+        Planner.confirm(db, wed)
         assertEquals(0, db.discardDrafts(nb))
         assertEquals(listOf("2026-11-23", "2026-11-25"), db.listPages(nb).map { it.day })
-        assertTrue(db.listPages(nb).first().carried)
+        assertEquals(setOf(0), db.listPages(nb).first().carriedRows)
 
         // An extra page left empty goes too; the day's own page stays.
         Planner.addPageToDay(db, notebook, "2026-11-25", 1872f)
@@ -143,18 +146,64 @@ class PlannerTest {
         assertEquals(2, db.listPages(nb).size)
     }
 
+    @Test fun tasksCanBeMovedToTomorrowEarlyWithoutDuplicates() {
+        val nb = planner()
+        val notebook = db.getNotebook(nb)!!
+        val mon = Planner.pageForDay(db, notebook, "2026-11-23", 1872f, today = "2026-11-23")
+        db.insertStrokes(nb, listOf(task(mon, 0, 1), task(mon, 1, 2), tick(mon, 1))); Planner.confirm(db, mon)
+
+        // Monday 6 pm: move what's open to Tuesday.
+        val (tue, n) = Planner.carryToNextDay(db, notebook, "2026-11-23", 1872f)
+        assertEquals(1, n)
+        assertFalse("made on request, so it's a real page", db.listPages(nb).first { it.id == tue }.draft)
+        assertEquals(listOf(1L), db.loadStrokes(tue!!).map { it.createdAt })
+        assertEquals(setOf(0), db.listPages(nb).first { it.id == mon }.carriedRows)
+        // Again: nothing more to move.
+        assertEquals(0, Planner.carryToNextDay(db, notebook, "2026-11-23", 1872f).second)
+
+        // Monday 9 pm: a new task; moving again adds only that one, under the first.
+        db.insertStrokes(nb, listOf(task(mon, 2, 3)))
+        assertEquals(1, Planner.carryToNextDay(db, notebook, "2026-11-23", 1872f).second)
+        val onTue = db.loadStrokes(tue).sortedBy { it.createdAt }
+        assertEquals(listOf(1L, 3L), onTue.map { it.createdAt })
+        assertEquals(listOf(0, 1), onTue.map { Planner.rowOf(it.bounds.centerY()) })
+
+        // Monday 11 pm: one more; Tuesday morning picks it up automatically, after the others.
+        db.insertStrokes(nb, listOf(task(mon, 3, 4)))
+        assertEquals(tue, Planner.pageForDay(db, notebook, "2026-11-24", 1872f, today = "2026-11-24"))
+        assertEquals(listOf(1L, 3L, 4L), db.loadStrokes(tue).sortedBy { it.createdAt }.map { it.createdAt })
+        // And never twice.
+        Planner.pageForDay(db, notebook, "2026-11-24", 1872f, today = "2026-11-24")
+        assertEquals(3, db.loadStrokes(tue).size)
+        assertEquals(listOf("2026-11-23", "2026-11-24"), db.listPages(nb).map { it.day })
+    }
+
+    @Test fun movingIntoAFullDayContinuesOnAnotherPage() {
+        val nb = planner()
+        val notebook = db.getNotebook(nb)!!
+        val mon = Planner.pageForDay(db, notebook, "2026-11-23", 1872f, today = "2026-11-23")
+        db.insertStrokes(nb, (0 until 5).map { task(mon, it, it.toLong()) }); Planner.confirm(db, mon)
+        val tue = Planner.pageForDay(db, notebook, "2026-11-24", 1872f, today = "2026-11-23")
+        val rows = Planner.rowCount(db.listPages(nb).first { it.id == tue }.height)
+        db.insertStrokes(nb, (0 until rows).map { task(tue, it, 100L + it) }); Planner.confirm(db, tue)
+        assertEquals(5, Planner.carryToNextDay(db, notebook, "2026-11-23", 1872f).second)
+        val tuePages = db.listPages(nb).filter { it.day == "2026-11-24" }
+        assertEquals(2, tuePages.size)
+        assertEquals(5, db.loadStrokes(tuePages[1].id).size)
+    }
+
     @Test fun plannerDaysSurviveBackupAndRestore() {
         val nb = planner()
         val mon = Planner.pageForDay(db, db.getNotebook(nb)!!, "2026-11-23", 1872f, today = "2026-11-23")
         db.insertStrokes(nb, listOf(task(mon, 0)))
-        db.confirmDraft(mon)
-        db.confirmDraft(Planner.pageForDay(db, db.getNotebook(nb)!!, "2026-11-24", 1872f, today = "2026-11-24"))
+        Planner.confirm(db, mon)
+        Planner.confirm(db, Planner.pageForDay(db, db.getNotebook(nb)!!, "2026-11-24", 1872f, today = "2026-11-24"))
         val bytes = ByteArrayOutputStream().also { BackupManager.writeBackup(ctx, it) }.toByteArray()
         db.deleteNotebook(nb)
         BackupManager.restore(ctx, ByteArrayInputStream(bytes))
         val pages = db.listPages(db.listNotebooks().single().id)
         assertEquals(listOf("2026-11-23", "2026-11-24"), pages.map { it.day })
-        assertEquals(listOf(true, false), pages.map { it.carried })
+        assertEquals(listOf(setOf(0), emptySet<Int>()), pages.map { it.carriedRows })
         assertFalse(pages.any { it.template != PageTemplate.TASKS })
     }
 }

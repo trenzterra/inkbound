@@ -59,8 +59,11 @@ object Planner {
      * The writing of the unfinished tasks on a page, moved into rows 0, 1, 2… of a new page
      * (new ids; times are kept so writing stays linked to its audio).
      */
-    fun carryOver(strokes: List<Stroke>, texts: List<TextBox>, newPageId: Long, firstRow: Int = 0): Pair<List<Stroke>, List<TextBox>> {
-        val open = analyse(strokes, texts).filter { it.open }.map { it.row }
+    fun carryOver(
+        strokes: List<Stroke>, texts: List<TextBox>, newPageId: Long, firstRow: Int = 0,
+        rows: List<Int> = analyse(strokes, texts).filter { it.open }.map { it.row },
+    ): Pair<List<Stroke>, List<TextBox>> {
+        val open = rows
         val outS = ArrayList<Stroke>(); val outT = ArrayList<TextBox>()
         open.forEachIndexed { i, oldRow ->
             val newRow = firstRow + i
@@ -95,13 +98,13 @@ object Planner {
             title(day) + (if (pageNo > 1) " · page $pageNo" else ""), 56f, android.graphics.Color.BLACK)
 
     /** Adds another page to [day] (after its last page); returns the new page's id. */
-    fun addPageToDay(db: NotesDatabase, notebook: Notebook, day: String, usualHeight: Float): Long {
+    fun addPageToDay(db: NotesDatabase, notebook: Notebook, day: String, usualHeight: Float, draft: Boolean = true): Long {
         val pages = db.listPages(notebook.id)
         val last = pages.indexOfLast { it.day == day }
         if (last < 0) return pageForDay(db, notebook, day, usualHeight)
         val id = db.insertPage(notebook.id, last + 1, PageTemplate.TASKS, usualHeight)
         db.setPageDay(id, day, carried = false)
-        db.setPageDraft(id, true, null)
+        db.setPageDraft(id, draft, null)
         db.saveTexts(notebook.id, listOf(titleBox(id, day, pages.count { it.day == day } + 1)))
         return id
     }
@@ -109,43 +112,131 @@ object Planner {
     /** Height for a page that must hold [rows] task rows (at least the usual page height). */
     fun heightFor(rows: Int, usual: Float) = maxOf(usual, HEADER + (rows + 4) * ROW_H)
 
+    // ---------------------------------------------------------------- carrying tasks forward
+
+    /** Rows of [page] whose task is open and hasn't been carried forward yet. */
+    fun uncarried(page: Page, strokes: List<Stroke>, texts: List<TextBox>): List<Int> =
+        if (page.carried) emptyList() // carried as a whole (planners from before per-row tracking)
+        else analyse(strokes, texts).filter { it.open && it.row !in page.carriedRows }.map { it.row }
+
+    private class Source(val page: Page, val strokes: List<Stroke>, val texts: List<TextBox>, val rows: List<Int>)
+
+    private fun sources(db: NotesDatabase, pages: List<Page>) = pages.map { p ->
+        val s = db.loadStrokes(p.id); val t = db.loadTexts(p.id)
+        Source(p, s, t, uncarried(p, s, t))
+    }.filter { it.rows.isNotEmpty() }
+
+    /** The latest day before [day] with pages you've written on (null if none). */
+    private fun earlierDay(pages: List<Page>, day: String) = pages.filter { !it.draft }.mapNotNull { it.day }.filter { it < day }.maxOrNull()
+
+    /** Copies the [sources]' rows onto [pageId] from [firstRow] on; returns the rows moved, per source page. */
+    private fun place(db: NotesDatabase, notebook: Notebook, pageId: Long, firstRow: Int, sources: List<Source>): Map<Long, List<Int>> {
+        var row = firstRow
+        val moved = LinkedHashMap<Long, List<Int>>()
+        for (src in sources) {
+            val (cs, ct) = carryOver(src.strokes, src.texts, pageId, row, src.rows)
+            db.insertStrokes(notebook.id, cs)
+            db.saveTexts(notebook.id, ct)
+            row += src.rows.size
+            moved[src.page.id] = src.rows
+        }
+        return moved
+    }
+
+    /** Records [moved] rows as carried forward, and marks each one's box with an arrow. */
+    fun markCarried(db: NotesDatabase, notebookId: Long, moved: Map<Long, List<Int>>) {
+        for ((pageId, rows) in moved) {
+            if (rows.isEmpty()) continue
+            db.addCarriedRows(pageId, rows)
+            db.saveTexts(notebookId, rows.map { r ->
+                val b = boxRect(r)
+                // Left of the task area, so it's neither a task nor a tick.
+                TextBox(IdGen.next(), pageId, b.left + 8f, b.top + 2f, BOX, "→", 44f, android.graphics.Color.rgb(0x66, 0x66, 0x66))
+            })
+        }
+    }
+
+    private fun encode(moved: Map<Long, List<Int>>): String =
+        org.json.JSONObject().apply { moved.forEach { (k, v) -> put(k.toString(), org.json.JSONArray(v)) } }.toString()
+
+    private fun decode(s: String?): Map<Long, List<Int>> = runCatching {
+        val j = org.json.JSONObject(s ?: return emptyMap())
+        j.keys().asSequence().associate { k -> k.toLong() to j.getJSONArray(k).let { a -> List(a.length()) { a.getInt(it) } } }
+    }.getOrDefault(emptyMap())
+
     /**
-     * Returns the page for [day] in planner [notebook], making it if needed. Pages are kept in
-     * date order. When the page for [today] is made, the unfinished tasks of the latest earlier
-     * day are carried over to it (once).
+     * Something was written on [pageId]: if it's a draft it becomes a real page, and the tasks it
+     * carried over now count as carried (with arrows on the days they came from).
+     */
+    fun confirm(db: NotesDatabase, pageId: Long): Boolean {
+        val pending = db.takeDraft(pageId) ?: return false
+        val nb = db.readableDatabase.rawQuery("SELECT notebook_id FROM pages WHERE id=?", arrayOf(pageId.toString())).use { if (it.moveToFirst()) it.getLong(0) else return true }
+        markCarried(db, nb, decode(pending))
+        return true
+    }
+
+    /** A new page for [day] (or the new planner's untouched first page), titled; not yet a draft. */
+    private fun newDayPage(db: NotesDatabase, notebook: Notebook, pages: List<Page>, day: String, height: Float): Long {
+        val blank = pages.singleOrNull()?.takeIf { it.day == null && db.loadStrokes(it.id).isEmpty() && db.loadTexts(it.id).isEmpty() }
+        val id = blank?.id ?: db.insertPage(notebook.id, pages.indexOfLast { it.day != null && it.day < day } + 1, PageTemplate.TASKS, height)
+        db.setPageDay(id, day, carried = false)
+        db.saveTexts(notebook.id, listOf(titleBox(id, day)))
+        return id
+    }
+
+    /** Puts [sources]' tasks after what's already on [day]'s last page (or on a new page of the day if full). */
+    private fun appendToDay(db: NotesDatabase, notebook: Notebook, day: String, sources: List<Source>, usualHeight: Float): Long {
+        val dayPages = db.listPages(notebook.id).filter { it.day == day }
+        val last = dayPages.last()
+        val used = (analyse(db.loadStrokes(last.id), db.loadTexts(last.id)).maxOfOrNull { it.row } ?: -1) + 1
+        val n = sources.sumOf { it.rows.size }
+        val (target, first) = if (used + n <= rowCount(last.height)) last.id to used
+            else addPageToDay(db, notebook, day, heightFor(n, usualHeight), draft = false) to 0
+        markCarried(db, notebook.id, place(db, notebook, target, first, sources))
+        return target
+    }
+
+    /**
+     * Returns the page for [day] in planner [notebook], making it if needed (pages are kept in
+     * date order). Today's page gets the unfinished tasks of the latest earlier day you wrote on:
+     * a new page is a draft that keeps them only if you write on it (see [confirm]); if today's
+     * page already exists, tasks still waiting (e.g. added after an early move) are added to it.
      */
     fun pageForDay(db: NotesDatabase, notebook: Notebook, day: String, usualHeight: Float, today: String = today()): Long {
         val pages = db.listPages(notebook.id)
-        pages.firstOrNull { it.day == day }?.let { return it.id }
-
-        // A new planner's first page, still empty: it becomes this day.
-        val blank = pages.singleOrNull()?.takeIf { it.day == null && db.loadStrokes(it.id).isEmpty() && db.loadTexts(it.id).isEmpty() }
-        // The latest earlier day's pages (a day can have several) whose open tasks haven't moved on yet.
-        val earlierDay = pages.filter { !it.draft }.mapNotNull { it.day }.filter { it < day }.maxOrNull()
-        val carryFrom = if (day == today && earlierDay != null) pages.filter { it.day == earlierDay && !it.carried } else emptyList()
-        val from = carryFrom.map { db.loadStrokes(it.id) to db.loadTexts(it.id) }
-        val openRows = from.sumOf { (s, t) -> analyse(s, t).count { it.open } }
-
-        val pageId = if (blank != null) {
-            blank.id
-        } else {
-            // After the last page dated before this day (undated pages stay where they are).
-            val before = pages.indexOfLast { it.day != null && it.day < day }
-            db.insertPage(notebook.id, before + 1, PageTemplate.TASKS, heightFor(openRows, usualHeight))
+        val earlier = if (day == today) earlierDay(pages, day) else null
+        val src = earlier?.let { e -> sources(db, pages.filter { it.day == e }) }.orEmpty()
+        pages.firstOrNull { it.day == day }?.let { existing ->
+            if (src.isNotEmpty() && pages.filter { it.day == day }.none { it.draft }) appendToDay(db, notebook, day, src, usualHeight)
+            return existing.id
         }
-        db.setPageDay(pageId, day, carried = false)
-        db.saveTexts(notebook.id, listOf(titleBox(pageId, day)))
-        var row = 0
-        carryFrom.forEachIndexed { i, _ ->
-            val (s, t) = from[i]
-            val (cs, ct) = carryOver(s, t, pageId, row)
-            row += analyse(s, t).count { it.open }
-            db.insertStrokes(notebook.id, cs)
-            db.saveTexts(notebook.id, ct)
+        val n = src.sumOf { it.rows.size }
+        val id = newDayPage(db, notebook, pages, day, heightFor(n, usualHeight))
+        val moved = place(db, notebook, id, 0, src)
+        db.setPageDraft(id, true, if (moved.isEmpty()) null else encode(moved))
+        return id
+    }
+
+    /**
+     * "Move unfinished tasks to tomorrow", any time of day: copies [day]'s open tasks that haven't
+     * moved on yet to the next day (after anything already there) and marks them as carried.
+     * Returns the next day's page and how many tasks moved (0: nothing to move).
+     */
+    fun carryToNextDay(db: NotesDatabase, notebook: Notebook, day: String, usualHeight: Float): Pair<Long?, Int> {
+        val next = parse(day).plusDays(1).toString()
+        // This day's and the next day's drafts become real now (with whatever they were carrying),
+        // before working out what's still to move, so nothing is copied twice.
+        db.listPages(notebook.id).filter { (it.day == day || it.day == next) && it.draft }.forEach { confirm(db, it.id) }
+        val pages = db.listPages(notebook.id)
+        val src = sources(db, pages.filter { it.day == day })
+        val n = src.sumOf { it.rows.size }
+        if (n == 0) return null to 0
+        val existing = pages.filter { it.day == next }
+        if (existing.isEmpty()) {
+            val id = newDayPage(db, notebook, pages, next, heightFor(n, usualHeight))
+            markCarried(db, notebook.id, place(db, notebook, id, 0, src))
+            return id to n
         }
-        // A draft until you write on it (see NotesDatabase.confirmDraft): the earlier day's
-        // tasks only count as carried over then; an untouched draft is removed again.
-        db.setPageDraft(pageId, true, if (carryFrom.isNotEmpty()) earlierDay else null)
-        return pageId
+        return appendToDay(db, notebook, next, src, usualHeight) to n
     }
 }

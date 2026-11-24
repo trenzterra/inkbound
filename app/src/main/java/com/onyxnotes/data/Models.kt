@@ -136,6 +136,8 @@ data class Page(
      * drafts until something is written on them; an untouched draft is removed again.
      */
     val draft: Boolean = false,
+    /** Planner pages: task rows already carried forward to a later day. */
+    val carriedRows: Set<Int> = emptySet(),
 )
 
 /** A clickable area on an imported PDF page, in 0..1 coordinates of the page (top-left origin). */
