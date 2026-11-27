@@ -183,6 +183,24 @@ Backups copy every table, and restore handles backups from older versions.
 
 ---
 
+## 5a. Transcriber (phone app, `transcriber/` module)
+
+Added Nov 2026 at the user's request: a standalone **Android phone** app (not iPhone) to transcribe an
+uploaded file on the phone, **with speaker labels**. Details in `transcriber/README.md`.
+
+- Package `com.onyxnotes.transcriber`, targetSdk 35, arm64 only, same release key as OnyxNotes.
+- Reuses OnyxNotes' native build (`app/src/main/cpp`). `Whisper.kt` must stay in package
+  `com.onyxnotes.transcribe` (JNI names). `Pcm.kt`/`Transcript.kt` are copies: keep them in step.
+- Speaker diarization in Kotlin with ONNX Runtime (Maven Central `onnxruntime-android`): pyannote
+  segmentation 3.0 + 3D-Speaker CAM++ (English, VoxCeleb). A Python prototype gave the same
+  speakers as the Kotlin port on 371 of 372 lines of a 33-minute meeting. sherpa-onnx itself
+  wasn't usable (its Android libraries are only on GitHub releases).
+- Jobs: `filesDir/jobs/<id>/` with a copy of the audio and `job.json`; `TranscribeService`
+  (foreground, dataSync) runs them one at a time and resumes after a stop.
+- Not yet tried on a real phone: speed, memory on long recordings, the share sheet.
+- Cloud session builds: Maven Central rate-limits (429), so use the Google mirror init script
+  (section 4).
+
 ## 6. User preferences to remember
 
 - Keep the UI simple; avoid clutter in the backup screen.

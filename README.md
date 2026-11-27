@@ -32,6 +32,13 @@ export, and automatic backup to OneDrive or Google Drive.
 | **PDF export** | Compact, fully vector PDFs. **Imported PDFs you wrote on** are exported by keeping the original file byte for byte and appending only your handwriting (a standard PDF "incremental update"), so a 55 MB, 1,500-page book exports in seconds at about its original size. Its text, links, bookmarks and forms stay exactly as they were, and pages are never re-processed, so damaged pages can't break the export. Inserted handwritten pages and deleted pages are reflected. Other notebooks (handwriting only, or mixing several PDFs) are written page by page through temporary files, with imported pages copied in as real text and damaged pages falling back to a picture. A notebook exports as one PDF including its sub-notebooks. "Export all" (as a ZIP or into a folder) mirrors the tree. |
 | **Backups** | **Automatic uploads to Google Drive and/or OneDrive** after a one-time set-up (see below). **Back up to Google Drive / OneDrive** also hands a single backup to those apps. **Automatic backups** run on a schedule you choose (every 3 h – weekly; daily by default) and go to a folder you choose on the device and to the connected cloud accounts, keeping the newest 10. Shortly after you close a notebook there's also a backup on the device only; cloud uploads wait for the next scheduled backup (or *Back up now*). A backup (`….onyxnotes.zip`) is an ordinary ZIP: every notebook as a PDF (optional, on by default), all notes with full pen data, and the original files of imported PDFs, each with a fingerprint. Restoring adds missing notebooks, keeps the newer copy of any notebook in both places, never deletes anything, and refuses damaged files. Backups in Drive or OneDrive can be restored from the picker. |
 
+## Transcriber (phone app)
+
+This repository also has **Transcriber**, a separate Android phone app: pick or share a
+recording, and it's transcribed on the phone with the same speech engine, optionally labelled
+with who spoke when. See [transcriber/README.md](transcriber/README.md). Its APK is the
+**Transcriber-apk** artifact of each Actions run.
+
 ## Install on the Air 4C
 
 1. Get the APK: download **OnyxNotes-apk** from the latest run on this repo's

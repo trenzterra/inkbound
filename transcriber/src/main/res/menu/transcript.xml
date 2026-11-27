@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/share" android:title="Share" android:icon="@drawable/ic_share" app:showAsAction="ifRoom" />
+    <item android:id="@+id/copy" android:title="Copy" android:icon="@drawable/ic_copy" app:showAsAction="ifRoom" />
+    <item android:id="@+id/names" android:title="Name the speakers…" android:icon="@drawable/ic_people" app:showAsAction="never" />
+    <item android:id="@+id/recount" android:title="Find speakers again…" app:showAsAction="never" />
+    <item android:id="@+id/save" android:title="Save as a text file…" app:showAsAction="never" />
+    <item android:id="@+id/delete" android:title="Delete" app:showAsAction="never" />
+</menu>
