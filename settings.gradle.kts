@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "OnyxNotes"
 include(":app")
+include(":transcriber")

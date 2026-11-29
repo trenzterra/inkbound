@@ -17,7 +17,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest
+        run: ./gradlew :app:testDebugUnitTest :transcriber:testDebugUnitTest
 
       - name: Restore release signing key
         id: key
@@ -37,7 +37,7 @@ jobs:
           ONYXNOTES_KEYSTORE_PASSWORD: ${{ secrets.ONYXNOTES_KEYSTORE_PASSWORD }}
           ONYXNOTES_KEY_ALIAS: ${{ secrets.ONYXNOTES_KEY_ALIAS }}
           ONYXNOTES_KEY_PASSWORD: ${{ secrets.ONYXNOTES_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease
+        run: ./gradlew :app:assembleRelease :transcriber:assembleRelease
 
       - name: Remove key from runner
         if: always()
@@ -47,3 +47,8 @@ jobs:
         with:
           name: ${{ steps.key.outputs.file && 'OnyxNotes-apk' || 'OnyxNotes-apk-DEBUG-KEY-do-not-install' }}
           path: app/build/outputs/apk/release/app-release.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.key.outputs.file && 'Transcriber-apk' || 'Transcriber-apk-DEBUG-KEY-do-not-install' }}
+          path: transcriber/build/outputs/apk/release/transcriber-release.apk
