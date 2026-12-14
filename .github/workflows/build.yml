@@ -46,13 +46,17 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
 
+      # Build files count against the account's Actions storage; if that's full, carry on so the
+      # release below (which doesn't use that storage) is still published.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: ${{ steps.key.outputs.file && 'OnyxNotes-apk' || 'OnyxNotes-apk-DEBUG-KEY-do-not-install' }}
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: ${{ steps.key.outputs.file && 'Transcriber-apk' || 'Transcriber-apk-DEBUG-KEY-do-not-install' }}
           path: transcriber/build/outputs/apk/release/transcriber-release.apk
