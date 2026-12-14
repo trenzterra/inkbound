@@ -47,8 +47,10 @@ jobs:
         with:
           name: ${{ steps.key.outputs.file && 'OnyxNotes-apk' || 'OnyxNotes-apk-DEBUG-KEY-do-not-install' }}
           path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.key.outputs.file && 'Transcriber-apk' || 'Transcriber-apk-DEBUG-KEY-do-not-install' }}
           path: transcriber/build/outputs/apk/release/transcriber-release.apk
+          retention-days: 7
