@@ -5,6 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -54,3 +57,20 @@ jobs:
           name: ${{ steps.key.outputs.file && 'Transcriber-apk' || 'Transcriber-apk-DEBUG-KEY-do-not-install' }}
           path: transcriber/build/outputs/apk/release/transcriber-release.apk
           retention-days: 7
+
+      # Keeps the newest signed build permanently on the Releases page (releases don't use Actions storage).
+      - name: Update "latest" release
+        if: steps.key.outputs.file != '' && github.event_name != 'pull_request'
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk OnyxNotes.apk
+          cp transcriber/build/outputs/apk/release/transcriber-release.apk Transcriber.apk
+      - if: steps.key.outputs.file != '' && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: OnyxNotes latest build
+          body: Newest signed build (run ${{ github.run_number }}, commit ${{ github.sha }}). Download the APKs below on your phone.
+          files: |
+            OnyxNotes.apk
+            Transcriber.apk
+          make_latest: true
