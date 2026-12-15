@@ -20,7 +20,7 @@ Kotlin handwriting notes app, written for the Boox pen SDK.
   (it's inside the key file, which is unchanged).
 - References to the **Onyx pen SDK** (`com.onyx.android.sdk`, `OnyxInkInput`, comments about Boox)
   stay: they name the third-party library the app uses.
-- Still named onyxnotes: the GitHub repository (`trenzterra/onyxnotes`), until the user renames it.
+- The GitHub repository was renamed too: `trenzterra/inkbound` (the old address redirects).
 
 ## 1. Features (what the user sees)
 
@@ -181,7 +181,7 @@ Backups copy every table, and restore handles backups from older versions.
   - Permanent key, certificate `CN=Inkbound, O=Personal`, SHA-256 `98c490fbdaad66b8f084203c56fb5dfb90352c090130bff6dc4e55b14e6cb724`.
   - Read from `keystore.properties` (gitignored), or from CI secrets `INKBOUND_KEYSTORE_BASE64`, `_PASSWORD`, `INKBOUND_KEY_ALIAS`, `_KEY_PASSWORD` (see `.github/workflows/build.yml`).
   - The `.jks`, its base64 copy and the passwords note were sent to the user earlier. **They must be kept safe**: without the key, updates can't install over the existing app.
-- **Git**: development branch `ccr-07657ef6-iryg9q` on `trenzterra/onyxnotes`.
+- **Git**: development branch `ccr-07657ef6-iryg9q` on `trenzterra/inkbound` (its default branch). Signed APKs: Releases → `latest`.
 - **Installing**: APKs are sideloaded. As of Nov 2026, Google's developer verification doesn't block direct installs, but it may from 2027 (advanced install flow, ADB, or a verified developer account).
 
 ---
