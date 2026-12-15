@@ -228,7 +228,7 @@
             android:visibility="gone" />
         <View android:id="@+id/leftRule" android:layout_width="2dp" android:layout_height="match_parent" android:background="@color/rule" android:visibility="gone" />
 
-        <com.onyxnotes.ink.InkCanvasView
+        <com.inkbound.ink.InkCanvasView
             android:id="@+id/canvas"
             android:layout_width="0dp"
             android:layout_height="match_parent"

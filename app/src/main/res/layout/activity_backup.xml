@@ -91,7 +91,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:minHeight="56dp"
-                android:text="Include every notebook as PDF in backups (readable without OnyxNotes; larger backups)"
+                android:text="Include every notebook as PDF in backups (readable without Inkbound; larger backups)"
                 android:textSize="16sp" />
 
             <TextView style="@style/SectionHeader" android:text="Restore &amp; export" />
@@ -102,7 +102,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="A backup (….onyxnotes.zip) is an ordinary ZIP file: every notebook as a PDF (if switched on), plus all your notes with full pen data and the original files of imported PDFs. Restoring adds missing notebooks and keeps the newer copy of any notebook that exists in both places; it never deletes anything and checks every file before using it. Backups in Google Drive or OneDrive can be restored too: choose them in the picker."
+                android:text="A backup (….inkbound.zip) is an ordinary ZIP file: every notebook as a PDF (if switched on), plus all your notes with full pen data and the original files of imported PDFs. Restoring adds missing notebooks and keeps the newer copy of any notebook that exists in both places; it never deletes anything and checks every file before using it. Backups in Google Drive or OneDrive can be restored too: choose them in the picker."
                 android:textColor="@color/muted"
                 android:textSize="14sp" />
         </LinearLayout>

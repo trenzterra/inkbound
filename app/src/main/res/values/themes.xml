@@ -1,6 +1,6 @@
 <resources>
     <!-- E-ink friendly: pure black/white, no animations, no ripples, no shadows. -->
-    <style name="Theme.OnyxNotes" parent="Theme.AppCompat.Light.NoActionBar">
+    <style name="Theme.Inkbound" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="colorPrimary">@color/ink</item>
         <item name="colorPrimaryDark">@color/ink</item>
         <item name="colorAccent">@color/ink</item>
@@ -11,10 +11,10 @@
         <item name="android:textColorSecondary">@color/muted</item>
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:windowDisablePreview">true</item>
-        <item name="alertDialogTheme">@style/Dialog.OnyxNotes</item>
+        <item name="alertDialogTheme">@style/Dialog.Inkbound</item>
     </style>
 
-    <style name="Dialog.OnyxNotes" parent="Theme.AppCompat.Light.Dialog.Alert">
+    <style name="Dialog.Inkbound" parent="Theme.AppCompat.Light.Dialog.Alert">
         <item name="colorAccent">@color/ink</item>
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:backgroundDimEnabled">false</item>

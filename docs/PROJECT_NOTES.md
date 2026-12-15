@@ -1,4 +1,4 @@
-# OnyxNotes: project notes
+# Inkbound: project notes
 
 A summary of what has been built, how it works, and the decisions made along the way, so work
 can pick up in a new session without losing context. Keep this file up to date when things change.
@@ -7,6 +7,20 @@ Target device: **Onyx Boox Air 4C** (Android 13, colour e-ink, 64-bit ARM). The 
 Kotlin handwriting notes app, written for the Boox pen SDK.
 
 ---
+
+## 0. Name
+
+- The app is **Inkbound**, app ID `com.inkbound` (Transcriber: `com.inkbound.transcriber`). It was
+  **OnyxNotes** (`com.onyxnotes`) until Dec 2026 and was renamed so it doesn't look like an official
+  Onyx / Boox product. The app ID changed too (the user's choice), so it's a separate install:
+  notes move across with Backup → Restore.
+- **Compatibility kept on purpose:** restore and "Check a backup" accept old backups, which hold
+  `onyxnotes.db` (`BackupManager.LEGACY_DB_ENTRY`) and are named `….onyxnotes.zip`. CI accepts
+  secrets named `ONYXNOTES_…` as well as `INKBOUND_…`. The signing key's alias is still `onyxnotes`
+  (it's inside the key file, which is unchanged).
+- References to the **Onyx pen SDK** (`com.onyx.android.sdk`, `OnyxInkInput`, comments about Boox)
+  stay: they name the third-party library the app uses.
+- Still named onyxnotes: the GitHub repository (`trenzterra/onyxnotes`), until the user renames it.
 
 ## 1. Features (what the user sees)
 
@@ -66,7 +80,7 @@ Kotlin handwriting notes app, written for the Boox pen SDK.
 - The page label shows the date, for example "Tue 24 Nov · today · 2/3".
 
 ### Backups and cloud
-- Backup file `….onyxnotes.zip`, an ordinary ZIP containing:
+- Backup file `….inkbound.zip`, an ordinary ZIP containing:
   - the database;
   - original imported PDFs;
   - audio;
@@ -80,7 +94,7 @@ Kotlin handwriting notes app, written for the Boox pen SDK.
   - A run is skipped if nothing changed. Failed uploads are retried using the same backup.
 - **Cloud: Google Drive and OneDrive only** (user's choice).
   - Device-code sign-in using the **user's own app registrations**.
-  - OneDrive uses scope `Files.ReadWrite offline_access` and a regular folder (default "OnyxNotes Backups", choosable). Google uses scope `drive.file` and a named folder.
+  - OneDrive uses scope `Files.ReadWrite offline_access` and a regular folder (default "Inkbound Backups", choosable). Google uses scope `drive.file` and a named folder.
   - The cloud also gets readable copies: `PDFs/<notebook path>.pdf`, `Audio/<path>/<clip>.<ext>` and transcripts as `.txt`.
 - The backup screen was deliberately kept **simple** at the user's request.
 
@@ -107,7 +121,7 @@ Kotlin handwriting notes app, written for the Boox pen SDK.
 
 ## 3. Architecture (package map)
 
-Code is under `app/src/main/java/com/onyxnotes/`.
+Code is under `app/src/main/java/com/inkbound/`.
 
 | Package | Contents |
 |---|---|
@@ -164,8 +178,8 @@ Backups copy every table, and restore handles backups from older versions.
   - The environment's allowed hosts include `repo.boox.com`, `jitpack.io`, `dl.google.com`, Hugging Face and its CDN (`us.aws.cdn.hf.co`) for model tests.
 - **Testing the speech engine** on a computer: `app/src/main/cpp/CMakeLists.txt` also builds for desktop with JNI. The x86 ggml sources must be copied back in, because they are pruned from the vendored copy. The test ran with whisper.cpp's `samples/jfk.wav`.
 - **Release signing**:
-  - Permanent key, certificate `CN=OnyxNotes, O=Personal`, SHA-256 `98c490fbdaad66b8f084203c56fb5dfb90352c090130bff6dc4e55b14e6cb724`.
-  - Read from `keystore.properties` (gitignored), or from CI secrets `ONYXNOTES_KEYSTORE_BASE64`, `_PASSWORD`, `ONYXNOTES_KEY_ALIAS`, `_KEY_PASSWORD` (see `.github/workflows/build.yml`).
+  - Permanent key, certificate `CN=Inkbound, O=Personal`, SHA-256 `98c490fbdaad66b8f084203c56fb5dfb90352c090130bff6dc4e55b14e6cb724`.
+  - Read from `keystore.properties` (gitignored), or from CI secrets `INKBOUND_KEYSTORE_BASE64`, `_PASSWORD`, `INKBOUND_KEY_ALIAS`, `_KEY_PASSWORD` (see `.github/workflows/build.yml`).
   - The `.jks`, its base64 copy and the passwords note were sent to the user earlier. **They must be kept safe**: without the key, updates can't install over the existing app.
 - **Git**: development branch `ccr-07657ef6-iryg9q` on `trenzterra/onyxnotes`.
 - **Installing**: APKs are sideloaded. As of Nov 2026, Google's developer verification doesn't block direct installs, but it may from 2027 (advanced install flow, ADB, or a verified developer account).
@@ -188,9 +202,9 @@ Backups copy every table, and restore handles backups from older versions.
 Added Nov 2026 at the user's request: a standalone **Android phone** app (not iPhone) to transcribe an
 uploaded file on the phone, **with speaker labels**. Details in `transcriber/README.md`.
 
-- Package `com.onyxnotes.transcriber`, targetSdk 35, arm64 only, same release key as OnyxNotes.
-- Reuses OnyxNotes' native build (`app/src/main/cpp`). `Whisper.kt` must stay in package
-  `com.onyxnotes.transcribe` (JNI names). `Pcm.kt`/`Transcript.kt` are copies: keep them in step.
+- Package `com.inkbound.transcriber`, targetSdk 35, arm64 only, same release key as Inkbound.
+- Reuses Inkbound' native build (`app/src/main/cpp`). `Whisper.kt` must stay in package
+  `com.inkbound.transcribe` (JNI names). `Pcm.kt`/`Transcript.kt` are copies: keep them in step.
 - Speaker diarization in Kotlin with ONNX Runtime (Maven Central `onnxruntime-android`): pyannote
   segmentation 3.0 + 3D-Speaker CAM++ (English, VoxCeleb). A Python prototype gave the same
   speakers as the Kotlin port on 371 of 372 lines of a 33-minute meeting. sherpa-onnx itself

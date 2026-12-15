@@ -7,7 +7,7 @@ plugins {
 
 /**
  * Transcriber: a phone app that transcribes an audio file on the device, optionally saying who
- * spoke when. It reuses OnyxNotes' speech engine (whisper.cpp, built from app/src/main/cpp) and
+ * spoke when. It reuses Inkbound' speech engine (whisper.cpp, built from app/src/main/cpp) and
  * is signed with the same release key (see app/build.gradle.kts).
  */
 val signingProps = Properties().apply {
@@ -17,15 +17,15 @@ val signingProps = Properties().apply {
 fun signingValue(prop: String, env: String): String? =
     signingProps.getProperty(prop) ?: System.getenv(env)?.takeIf { it.isNotBlank() }
 
-val releaseStoreFile = signingValue("storeFile", "ONYXNOTES_KEYSTORE_FILE")
+val releaseStoreFile = signingValue("storeFile", "INKBOUND_KEYSTORE_FILE")
 val hasReleaseKey = releaseStoreFile != null && file(releaseStoreFile).exists()
 
 android {
-    namespace = "com.onyxnotes.transcriber"
+    namespace = "com.inkbound.transcriber"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.onyxnotes.transcriber"
+        applicationId = "com.inkbound.transcriber"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -41,7 +41,7 @@ android {
     ndkVersion = "27.2.12479018"
     externalNativeBuild {
         cmake {
-            // The same whisper.cpp build as OnyxNotes.
+            // The same whisper.cpp build as Inkbound.
             path = file("../app/src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
         }
@@ -51,9 +51,9 @@ android {
         if (hasReleaseKey) {
             create("release") {
                 storeFile = file(releaseStoreFile!!)
-                storePassword = signingValue("storePassword", "ONYXNOTES_KEYSTORE_PASSWORD")
-                keyAlias = signingValue("keyAlias", "ONYXNOTES_KEY_ALIAS")
-                keyPassword = signingValue("keyPassword", "ONYXNOTES_KEY_PASSWORD")
+                storePassword = signingValue("storePassword", "INKBOUND_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "INKBOUND_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "INKBOUND_KEY_PASSWORD")
             }
         }
     }

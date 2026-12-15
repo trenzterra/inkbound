@@ -1,6 +1,6 @@
 # Transcriber (Android phone app)
 
-A small phone app, in the same repository as OnyxNotes, that turns a recording into text **on the
+A small phone app, in the same repository as Inkbound, that turns a recording into text **on the
 phone**, and can say **who spoke when**.
 
 - **Pick a file** ("Transcribe a file"), or **share** a recording to Transcriber from another app
@@ -46,10 +46,10 @@ voices can be mixed up. Telling it the number of people usually helps.
 ## Building
 
 `./gradlew :transcriber:testDebugUnitTest` and `./gradlew :transcriber:assembleRelease`
-(64-bit ARM only). The speech engine is built from OnyxNotes' `app/src/main/cpp`;
-`Pcm.kt` and `Transcript.kt` are copies of OnyxNotes' files, and `Whisper.kt` is adapted from it.
-The release key is the same as OnyxNotes' (`keystore.properties` or the CI secrets). GitHub
-Actions uploads **Transcriber-apk** next to OnyxNotes-apk.
+(64-bit ARM only). The speech engine is built from Inkbound' `app/src/main/cpp`;
+`Pcm.kt` and `Transcript.kt` are copies of Inkbound' files, and `Whisper.kt` is adapted from it.
+The release key is the same as Inkbound' (`keystore.properties` or the CI secrets). GitHub
+Actions uploads **Transcriber-apk** next to Inkbound-apk.
 
 `RealModelsTest` runs the real speaker models when `TRANSCRIBER_TEST_MODELS` points to a folder
 with `speaker-segmentation.onnx`, `speaker-embedding.onnx` and `2-two-speakers-en.wav`; it's

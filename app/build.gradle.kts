@@ -8,7 +8,7 @@ plugins {
 /**
  * Release signing key. Read from (first match wins):
  *  1. keystore.properties in the project root (gitignored) — for local builds
- *  2. ONYXNOTES_KEYSTORE_FILE / _PASSWORD, ONYXNOTES_KEY_ALIAS / _PASSWORD env vars — for CI
+ *  2. INKBOUND_KEYSTORE_FILE / _PASSWORD, INKBOUND_KEY_ALIAS / _PASSWORD env vars — for CI
  * The key itself must never be committed.
  */
 val signingProps = Properties().apply {
@@ -18,15 +18,15 @@ val signingProps = Properties().apply {
 fun signingValue(prop: String, env: String): String? =
     signingProps.getProperty(prop) ?: System.getenv(env)?.takeIf { it.isNotBlank() }
 
-val releaseStoreFile = signingValue("storeFile", "ONYXNOTES_KEYSTORE_FILE")
+val releaseStoreFile = signingValue("storeFile", "INKBOUND_KEYSTORE_FILE")
 val hasReleaseKey = releaseStoreFile != null && file(releaseStoreFile).exists()
 
 android {
-    namespace = "com.onyxnotes"
+    namespace = "com.inkbound"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.onyxnotes"
+        applicationId = "com.inkbound"
         minSdk = 26
         // Onyx's raw-drawing SDK relies on hidden system APIs; Boox's own guidance is to keep
         // targetSdk at or below the device's Android version (Air 4C ships Android 13 / API 33 → 34 OK).
@@ -57,9 +57,9 @@ android {
         if (hasReleaseKey) {
             create("release") {
                 storeFile = file(releaseStoreFile!!)
-                storePassword = signingValue("storePassword", "ONYXNOTES_KEYSTORE_PASSWORD")
-                keyAlias = signingValue("keyAlias", "ONYXNOTES_KEY_ALIAS")
-                keyPassword = signingValue("keyPassword", "ONYXNOTES_KEY_PASSWORD")
+                storePassword = signingValue("storePassword", "INKBOUND_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "INKBOUND_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "INKBOUND_KEY_PASSWORD")
             }
         }
     }
@@ -72,7 +72,7 @@ android {
                 signingConfigs.getByName("release")
             } else {
                 logger.warn(
-                    "WARNING: no release key configured (keystore.properties / ONYXNOTES_KEYSTORE_FILE). " +
+                    "WARNING: no release key configured (keystore.properties / INKBOUND_KEYSTORE_FILE). " +
                         "Signing the release APK with the DEBUG key — it will NOT install over a properly signed copy."
                 )
                 signingConfigs.getByName("debug")

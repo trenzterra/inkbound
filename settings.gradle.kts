@@ -15,6 +15,6 @@ dependencyResolutionManagement {
         maven { url = uri("https://jitpack.io") }
     }
 }
-rootProject.name = "OnyxNotes"
+rootProject.name = "Inkbound"
 include(":app")
 include(":transcriber")
